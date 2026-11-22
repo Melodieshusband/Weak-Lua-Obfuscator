@@ -364,3 +364,5 @@ Built by **Melodieshusband**, with significant help from Claude (Anthropic).
 ## 📄 License
 
 Released under the [MIT License](LICENSE).
+
+Distributed under the Apache License since November 23, 2026
