@@ -225,6 +225,8 @@ class Obfuscator:
                     raise RuntimeError("--vm Error")
                 use_vm = False
 
+        detect_var = gen_name()
+
         header, prims = build_runtime_header(
             self.seeds,
             self.var_k, self.var_Q, self.var_G,
@@ -232,6 +234,7 @@ class Obfuscator:
             self.wm_var,
             target=at_target,
             no_hmac=no_hmac,
+            detect_var=detect_var,
         )
 
         if at_target == "luajit":
@@ -268,8 +271,6 @@ class Obfuscator:
         dispatch_loader, dispatch_fn_v = self.build_hidden_chunk(f"return {dispatch_expr}")
         verify_fn_v = gen_name()
         dispatch_table = f"{dispatch_loader}local {self.var_V},{verify_fn_v}={dispatch_fn_v}() "
-
-        detect_var = gen_name()
 
         if anti_tamper_level != "none" and expected_count > 0:
             chk_cnt_v = gen_name()
@@ -444,7 +445,6 @@ class Obfuscator:
 
         body = (
             f"local {res_var}={{true}} "
-            f"local {detect_var}=false "
             f"{anti_tamper}"
             f"{dispatch_table}"
             f"local {sm_var}={sid1} "

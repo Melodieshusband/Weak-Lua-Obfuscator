@@ -380,7 +380,7 @@ def build_inflate_runtime(target="luau"):
     }
     return header_defs + src, n['inflatemain'], table_info
 
-def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var, target="luau", no_hmac=False):
+def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var, target="luau", no_hmac=False, detect_var=None):
     inflate_src, inflate_fn_v, inflate_tables = build_inflate_runtime(target=target)
     if no_hmac:
         hmac_src, hmac_fn_v = "", None
@@ -684,8 +684,15 @@ def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var
 
     boot_src = f"{boot_decl}return {boot_expr}"
 
-    boot_cipher_shift = key_rng.randint(1, 250)
-    boot_cipher_bytes = bytes((b + boot_cipher_shift) % 256 for b in boot_src.encode("utf-8"))
+    boot_cipher_state0 = key_rng.randint(0, 255)
+    boot_cipher_prev0 = key_rng.randint(0, 255)
+    boot_cipher_bytes = []
+    _bst, _bpv = boot_cipher_state0, boot_cipher_prev0
+    for _bb in boot_src.encode("utf-8"):
+        _bst = (_bst * 1103515245 + 12345) % 256
+        _bmask = (_bst ^ ((_bpv * 31) % 256)) % 256
+        boot_cipher_bytes.append((_bb ^ _bmask) % 256)
+        _bpv = _bb
     boot_cipher_literal = ",".join(str(b) for b in boot_cipher_bytes)
 
     boot_ls_v   = gen_name()
@@ -694,14 +701,29 @@ def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var
     boot_fn_v   = gen_name()
     boot_err_v  = gen_name()
     boot_bytes_v = gen_name()
+    boot_st_v   = gen_name()
+    boot_pv_v   = gen_name()
+    boot_mask_v = gen_name()
+    boot_rv_v   = gen_name()
+    boot_dok_v  = gen_name()
+    boot_dsrc_v = gen_name()
 
     boot_loader = (
         f"local {boot_ls_v}={loader_expr()} "
         f"if type({boot_ls_v})~='function' then error('',0) end "
         f"if (islclosure and islclosure({boot_ls_v})) or (is_synapse_function and is_synapse_function({boot_ls_v})) then error('',0) end "
+        f"if debug and debug.info then local {boot_dok_v},{boot_dsrc_v}=pcall(debug.info,{boot_ls_v},'s') if not {boot_dok_v} or {boot_dsrc_v}~='[C]' then error('',0) end end "
         f"local {boot_bytes_v}={{{boot_cipher_literal}}} "
         f"local {boot_buf_v}={{}} "
-        f"for {boot_i_v}=1,#{boot_bytes_v},1 do {boot_buf_v}[{boot_i_v}]={sc}(({boot_bytes_v}[{boot_i_v}]-{boot_cipher_shift})%256) end "
+        f"local {boot_st_v}={boot_cipher_state0} "
+        f"local {boot_pv_v}={boot_cipher_prev0} "
+        f"for {boot_i_v}=1,#{boot_bytes_v},1 do "
+        f"{boot_st_v}=({boot_st_v}*1103515245+12345)%256 "
+        f"local {boot_mask_v}={emit_xor(boot_st_v, f'({boot_pv_v}*31)%256')}%256 "
+        f"local {boot_rv_v}={emit_xor(f'{boot_bytes_v}[{boot_i_v}]', boot_mask_v)}%256 "
+        f"{boot_buf_v}[{boot_i_v}]={sc}({boot_rv_v}) "
+        f"{boot_pv_v}={boot_rv_v} "
+        f"end "
         f"local {boot_fn_v},{boot_err_v}={boot_ls_v}(table.concat({boot_buf_v})) "
         f"{boot_bytes_v}=nil {boot_buf_v}=nil "
         f"if not {boot_fn_v} then error({boot_err_v} or '',0) end "
@@ -710,7 +732,10 @@ def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var
     boot_result_v = gen_name()
     boot_call = f"local {boot_result_v}={boot_fn_v}() "
 
-    key_field_exprs.append(boot_result_v)
+    if detect_var:
+        key_field_exprs.append(f"(({boot_result_v})+(({detect_var}) and 2654435761 or 0))%4294967296")
+    else:
+        key_field_exprs.append(boot_result_v)
     n_trailing = key_rng.randint(2, 6)
     for _ in range(n_trailing):
         interleaved.append(make_decoy())
@@ -759,8 +784,15 @@ def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var
         mac_boot_decl, mac_boot_expr = scatter_value_standalone(mac_boot_last_val)
         mac_boot_src = f"{mac_boot_decl}return {mac_boot_expr}"
 
-        mac_boot_cipher_shift = key_rng.randint(1, 250)
-        mac_boot_cipher_bytes = bytes((b + mac_boot_cipher_shift) % 256 for b in mac_boot_src.encode("utf-8"))
+        mac_boot_cipher_state0 = key_rng.randint(0, 255)
+        mac_boot_cipher_prev0 = key_rng.randint(0, 255)
+        mac_boot_cipher_bytes = []
+        _mbst, _mbpv = mac_boot_cipher_state0, mac_boot_cipher_prev0
+        for _mbb in mac_boot_src.encode("utf-8"):
+            _mbst = (_mbst * 1103515245 + 12345) % 256
+            _mbmask = (_mbst ^ ((_mbpv * 31) % 256)) % 256
+            mac_boot_cipher_bytes.append((_mbb ^ _mbmask) % 256)
+            _mbpv = _mbb
         mac_boot_cipher_literal = ",".join(str(b) for b in mac_boot_cipher_bytes)
 
         mac_boot_ls_v = gen_name()
@@ -769,14 +801,29 @@ def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var
         mac_boot_fn_v = gen_name()
         mac_boot_err_v = gen_name()
         mac_boot_bytes_v = gen_name()
+        mac_boot_st_v = gen_name()
+        mac_boot_pv_v = gen_name()
+        mac_boot_mask_v = gen_name()
+        mac_boot_rv_v = gen_name()
+        mac_boot_dok_v = gen_name()
+        mac_boot_dsrc_v = gen_name()
 
         mac_boot_loader = (
             f"local {mac_boot_ls_v}={loader_expr()} "
             f"if type({mac_boot_ls_v})~='function' then error('',0) end "
             f"if (islclosure and islclosure({mac_boot_ls_v})) or (is_synapse_function and is_synapse_function({mac_boot_ls_v})) then error('',0) end "
+            f"if debug and debug.info then local {mac_boot_dok_v},{mac_boot_dsrc_v}=pcall(debug.info,{mac_boot_ls_v},'s') if not {mac_boot_dok_v} or {mac_boot_dsrc_v}~='[C]' then error('',0) end end "
             f"local {mac_boot_bytes_v}={{{mac_boot_cipher_literal}}} "
             f"local {mac_boot_buf_v}={{}} "
-            f"for {mac_boot_i_v}=1,#{mac_boot_bytes_v},1 do {mac_boot_buf_v}[{mac_boot_i_v}]={sc}(({mac_boot_bytes_v}[{mac_boot_i_v}]-{mac_boot_cipher_shift})%256) end "
+            f"local {mac_boot_st_v}={mac_boot_cipher_state0} "
+            f"local {mac_boot_pv_v}={mac_boot_cipher_prev0} "
+            f"for {mac_boot_i_v}=1,#{mac_boot_bytes_v},1 do "
+            f"{mac_boot_st_v}=({mac_boot_st_v}*1103515245+12345)%256 "
+            f"local {mac_boot_mask_v}={emit_xor(mac_boot_st_v, f'({mac_boot_pv_v}*31)%256')}%256 "
+            f"local {mac_boot_rv_v}={emit_xor(f'{mac_boot_bytes_v}[{mac_boot_i_v}]', mac_boot_mask_v)}%256 "
+            f"{mac_boot_buf_v}[{mac_boot_i_v}]={sc}({mac_boot_rv_v}) "
+            f"{mac_boot_pv_v}={mac_boot_rv_v} "
+            f"end "
             f"local {mac_boot_fn_v},{mac_boot_err_v}={mac_boot_ls_v}(table.concat({mac_boot_buf_v})) "
             f"{mac_boot_bytes_v}=nil {mac_boot_buf_v}=nil "
             f"if not {mac_boot_fn_v} then error({mac_boot_err_v} or '',0) end "
@@ -785,7 +832,10 @@ def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var
         mac_boot_result_v = gen_name()
         mac_boot_call = f"local {mac_boot_result_v}={mac_boot_fn_v}() "
 
-        mac_field_exprs.append(mac_boot_result_v)
+        if detect_var:
+            mac_field_exprs.append(f"(({mac_boot_result_v})+(({detect_var}) and 1797285236 or 0))%4294967296")
+        else:
+            mac_field_exprs.append(mac_boot_result_v)
         n_trailing_mac = key_rng.randint(2, 6)
         for _ in range(n_trailing_mac):
             mac_interleaved.append(make_decoy())
@@ -996,7 +1046,8 @@ def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var
         f"]]\n"
         f'do ("Protected by Melotens Weak Obfuscator."):gsub(".+",function({wm_q_v}){wm_var}={wm_q_v} end) end '
         f"return (function(...) return(function({var_Q},{var_G},{var_B},{var_f},{var_k},{var_V}) "
-        f"{header_prims}"
+        + (f"local {detect_var}=false " if detect_var else "")
+        + f"{header_prims}"
         f"{drv_prologue}"
         f"{key_field_decls}"
         f"local {sc}=string.char "
@@ -1413,12 +1464,12 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
         return f'{var_k}("{enc}",1,{s0},{cid},{cid},{s2},{s3})'
 
     dc = " ".join(
-        f"if rawget({ev_v},{enc_call(dn)})~=nil then {kill_v}() end"
+        f"if rawget({ev_v},{enc_call(dn)})~=nil then {detect_var}=true {kill_v}() end"
         for dn in debugger_names
     )
 
     exec_checks = " ".join(
-        f"if rawget({ev_v},{enc_call(eg)})~=nil then {kill_v}() end"
+        f"if rawget({ev_v},{enc_call(eg)})~=nil then {detect_var}=true {kill_v}() end"
         for eg in executor_globals
     )
 
@@ -1508,7 +1559,7 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
         f"for {loopvar_v}=1,5 do "
         f"if not {probe_v}(function() {oerror_v}('{err_probe_marker}') end) then {ic1_v}=false end "
         f"end "
-        f"if not {ic1_v} then {kill_v}() end "
+        f"if not {ic1_v} then {detect_var}=true {kill_v}() end "
         f"end "
     )
 
@@ -1527,13 +1578,13 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
         f"do local {idc_f1_v}=function() end local {idc_f2_v}=function() end "
         f"local {idc_s1a_v}={ostr_v}({idc_f1_v}) local {idc_s2a_v}={ostr_v}({idc_f2_v}) "
         f"local {idc_s1b_v}={ostr_v}({idc_f1_v}) local {idc_s2b_v}={ostr_v}({idc_f2_v}) "
-        f"if {idc_s1a_v}~={idc_s1b_v} then {kill_v}() end "
-        f"if {idc_s2a_v}~={idc_s2b_v} then {kill_v}() end "
-        f"if {idc_s1a_v}=={idc_s2a_v} then {kill_v}() end "
+        f"if {idc_s1a_v}~={idc_s1b_v} then {detect_var}=true {kill_v}() end "
+        f"if {idc_s2a_v}~={idc_s2b_v} then {detect_var}=true {kill_v}() end "
+        f"if {idc_s1a_v}=={idc_s2a_v} then {detect_var}=true {kill_v}() end "
         f"if {odbg_v} and {odbg_v}.info then "
         f"local {idc_ok1_v},{idc_l1_v}={opcall_v}({odbg_v}.info,{idc_f1_v},'l') "
         f"local {idc_ok2_v},{idc_l2_v}={opcall_v}({odbg_v}.info,{idc_f1_v},'l') "
-        f"if {idc_ok1_v} and {idc_ok2_v} and {otype_v}({idc_l1_v})=='number' and {otype_v}({idc_l2_v})=='number' and {idc_l1_v}~={idc_l2_v} then {kill_v}() end "
+        f"if {idc_ok1_v} and {idc_ok2_v} and {otype_v}({idc_l1_v})=='number' and {otype_v}({idc_l2_v})=='number' and {idc_l1_v}~={idc_l2_v} then {detect_var}=true {kill_v}() end "
         f"end end "
     )
 
@@ -1562,14 +1613,14 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
         f"local {stat_tmp_v}={{}} for {stat_j_v}=1,{stat_len_v} do {stat_tmp_v}[{stat_j_v}]=math.random(0,255) end "
         f"{stat_tmp_v}[{stat_pos_v}]={stat_val_v} return {stat_tmp_v}[{stat_pos_v}] end)}} "
         f"if {stat_should_v} then "
-        f"if {stat_arr_v}[1]~=false then {kill_v}() end "
+        f"if {stat_arr_v}[1]~=false then {detect_var}=true {kill_v}() end "
         f"else "
-        f"if {stat_arr_v}[1]~=true then {kill_v}() end "
+        f"if {stat_arr_v}[1]~=true then {detect_var}=true {kill_v}() end "
         f"{stat_acc1_v}=({stat_acc1_v}+{stat_arr_v}[2])%256 "
         f"{stat_acc2_v}=({stat_acc2_v}+{stat_val_v})%256 "
         f"end "
         f"end "
-        f"if {stat_acc1_v}~={stat_acc2_v} then {kill_v}() end "
+        f"if {stat_acc1_v}~={stat_acc2_v} then {detect_var}=true {kill_v}() end "
         f"end "
     )
 
@@ -1606,29 +1657,29 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
         f"local {phys_part_v}=Instance.new('Part') "
         f"{phys_part_v}.Shape=Enum.PartType.Cylinder "
         f"{phys_part_v}.Parent=workspace "
-        f"if {phys_part_v}.Parent~=workspace then {kill_v}() end "
-        f"if {phys_part_v}.Shape~=Enum.PartType.Cylinder then {kill_v}() end "
+        f"if {phys_part_v}.Parent~=workspace then {detect_var}=true {kill_v}() end "
+        f"if {phys_part_v}.Shape~=Enum.PartType.Cylinder then {detect_var}=true {kill_v}() end "
         f"{phys_part_v}:Destroy() "
-        f"if not {opcall_v}(function() return workspace.CurrentCamera.CFrame:Inverse() end) then {kill_v}() end "
-        f"if not {opcall_v}(function() local {phys_v1_v}=Vector3.new(1,2,3) local {phys_v2_v}=Vector3.new(1.0001,2.0001,3.0001) return {phys_v1_v}:FuzzyEq({phys_v2_v}) end) then {kill_v}() end "
+        f"if not {opcall_v}(function() return workspace.CurrentCamera.CFrame:Inverse() end) then {detect_var}=true {kill_v}() end "
+        f"if not {opcall_v}(function() local {phys_v1_v}=Vector3.new(1,2,3) local {phys_v2_v}=Vector3.new(1.0001,2.0001,3.0001) return {phys_v1_v}:FuzzyEq({phys_v2_v}) end) then {detect_var}=true {kill_v}() end "
         f"local {phys_player_v}=game.Players.LocalPlayer "
-        f"if {otype_v}({phys_player_v})~='userdata' or typeof({phys_player_v})~='Instance' or not {phys_player_v}.Name or not {phys_player_v}.Parent or not {phys_player_v}.Parent.Name then {kill_v}() end "
+        f"if {otype_v}({phys_player_v})~='userdata' or typeof({phys_player_v})~='Instance' or not {phys_player_v}.Name or not {phys_player_v}.Parent or not {phys_player_v}.Parent.Name then {detect_var}=true {kill_v}() end "
         f"local {phys_thread_v}=task.spawn(function() end) "
         f"task.cancel({phys_thread_v}) "
-        f"if {otype_v}({phys_thread_v})~='thread' then {kill_v}() end "
+        f"if {otype_v}({phys_thread_v})~='thread' then {detect_var}=true {kill_v}() end "
         f"local {phys_a_v},{phys_b_v}={opcall_v}(function() loadstring('abc')() end) "
-        f"if {phys_a_v} then {kill_v}() end "
-        f"if not {phys_b_v} then {kill_v}() end "
-        f"if {otype_v}(typeof)~='function' then {kill_v}() end "
-        f"if typeof({{}})~='table' then {kill_v}() end "
-        f"if typeof(game)~='Instance' then {kill_v}() end "
-        f"if not {opcall_v}(function() return {odbg_v}.getinfo(print).what=='C' end) then {kill_v}() end "
+        f"if {phys_a_v} then {detect_var}=true {kill_v}() end "
+        f"if not {phys_b_v} then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(typeof)~='function' then {detect_var}=true {kill_v}() end "
+        f"if typeof({{}})~='table' then {detect_var}=true {kill_v}() end "
+        f"if typeof(game)~='Instance' then {detect_var}=true {kill_v}() end "
+        f"if not {opcall_v}(function() return {odbg_v}.getinfo(print).what=='C' end) then {detect_var}=true {kill_v}() end "
         f"local {phys_okmt_v},{phys_mtval_v}={opcall_v}(function() local {phys_t_v}={{}} local {phys_mt_v}={{__index={{a=1}}}} setmetatable({phys_t_v},{phys_mt_v}) return {phys_t_v}.a end) "
-        f"if not {phys_okmt_v} or {phys_mtval_v}~=1 then {kill_v}() end "
+        f"if not {phys_okmt_v} or {phys_mtval_v}~=1 then {detect_var}=true {kill_v}() end "
         f"local {phys_okpart_v},{phys_part2_v}={opcall_v}(function() return Instance.new('Part') end) "
-        f"if not {phys_okpart_v} or typeof({phys_part2_v})~='Instance' then {kill_v}() end "
+        f"if not {phys_okpart_v} or typeof({phys_part2_v})~='Instance' then {detect_var}=true {kill_v}() end "
         f"local {phys_oksettings_v},{phys_settings_v}={opcall_v}(function() return settings() end) "
-        f"if not {phys_oksettings_v} or {otype_v}({phys_settings_v})~='userdata' then {kill_v}() end "
+        f"if not {phys_oksettings_v} or {otype_v}({phys_settings_v})~='userdata' then {detect_var}=true {kill_v}() end "
         f"local {phys_bv_v}=Instance.new('Part') "
         f"{phys_bv_v}.Anchored=false "
         f"{phys_bv_v}.Parent=workspace "
@@ -1637,7 +1688,7 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
         f"task.wait(0.2) "
         f"local {phys_vely_v}={phys_bv_v}.AssemblyLinearVelocity "
         f"{phys_bv_v}:Destroy() "
-        f"if not ({phys_vely_v} and {phys_vely_v}.Y>1) then {kill_v}() end "
+        f"if not ({phys_vely_v} and {phys_vely_v}.Y>1) then {detect_var}=true {kill_v}() end "
         f"local {phys_bp_v}=Instance.new('Part') "
         f"{phys_bp_v}.Position=Vector3.new(0,10,0) "
         f"{phys_bp_v}.Anchored=false "
@@ -1649,7 +1700,7 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
         f"task.wait(0.3) "
         f"local {phys_y_v}={phys_bp_v}.Position.Y "
         f"{phys_bp_v}:Destroy() "
-        f"if not ({phys_y_v}>20) then {kill_v}() end "
+        f"if not ({phys_y_v}>20) then {detect_var}=true {kill_v}() end "
         f"local {phys_fall_v}=Instance.new('Part') "
         f"{phys_fall_v}.Anchored=false "
         f"{phys_fall_v}.Position=Vector3.new(0,20,0) "
@@ -1658,9 +1709,9 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
         f"local {phys_vy_v}={phys_fall_v}.AssemblyLinearVelocity.Y "
         f"{phys_fall_v}:Destroy() "
         f"local {phys_g_v}=-workspace.Gravity*0.3 "
-        f"if not ({phys_vy_v} and math.abs({phys_vy_v}-{phys_g_v})<5) then {kill_v}() end "
+        f"if not ({phys_vy_v} and math.abs({phys_vy_v}-{phys_g_v})<5) then {detect_var}=true {kill_v}() end "
         f"end) "
-        f"if not {phys_ok_v} then {kill_v}() end "
+        f"if not {phys_ok_v} then {detect_var}=true {kill_v}() end "
         f"end "
     )
 
@@ -1716,42 +1767,42 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
 
     extra_sandbox_check = (
         f"do local {http_ok_v},{http_v}={opcall_v}(function() return game:GetService('HttpService') end) "
-        f"if not {http_ok_v} or not {http_v} then {kill_v}() end "
+        f"if not {http_ok_v} or not {http_v} then {detect_var}=true {kill_v}() end "
         f"local {j1_ok_v},{j1_res_v}={opcall_v}(function() return {http_v}:JSONEncode({{{ostr_v}(1)}}) end) "
-        f"if not {j1_ok_v} then {kill_v}() end "
+        f"if not {j1_ok_v} then {detect_var}=true {kill_v}() end "
         f"local {j2_ok_v}={opcall_v}(function() return {http_v}:JSONDecode({j1_res_v}) end) "
-        f"if not {j2_ok_v} then {kill_v}() end "
+        f"if not {j2_ok_v} then {detect_var}=true {kill_v}() end "
         f"local {j3_ok_v}={opcall_v}(function() return {http_v}:GenerateGUID(false) end) "
-        f"if not {j3_ok_v} then {kill_v}() end "
+        f"if not {j3_ok_v} then {detect_var}=true {kill_v}() end "
         f"local {j4_ok_v}={opcall_v}(function() return {http_v}:UrlEncode('a b') end) "
-        f"if not {j4_ok_v} then {kill_v}() end "
+        f"if not {j4_ok_v} then {detect_var}=true {kill_v}() end "
         f"end "
         f"do local {part3_v}={opcall_v}(Instance.new,'Part') "
         f"local {name_ok_v},{name_res_v}={opcall_v}(function() return {part3_v}.Name end) "
-        f"if not {name_ok_v} or {name_res_v}~='Part' then {kill_v}() end "
+        f"if not {name_ok_v} or {name_res_v}~='Part' then {detect_var}=true {kill_v}() end "
         f"end "
         f"do local {udim_v}=UDim2.fromOffset(10,5) "
-        f"if {udim_v}.X.Offset~=10 or {udim_v}.Y.Offset~=5 then {kill_v}() end "
+        f"if {udim_v}.X.Offset~=10 or {udim_v}.Y.Offset~=5 then {detect_var}=true {kill_v}() end "
         f"end "
         f"do local {coro_v}={opcall_v}(function() return {odbg_v}.getinfo(coroutine.wrap).what end) "
         f"local {ok_v},{er_v}={opcall_v}(function() return {odbg_v}.getinfo(coroutine.wrap).what=='C' end) "
-        f"if {ok_v} and not {er_v} then {kill_v}() end "
+        f"if {ok_v} and not {er_v} then {detect_var}=true {kill_v}() end "
         f"end "
-        f"if Enum.PartType.Cylinder.Name~='Cylinder' then {kill_v}() end "
-        f"if Enum.PartType.Cylinder.Value~=2 then {kill_v}() end "
-        f"if {ostr_v}(Enum.PartType.Cylinder.EnumType)~='PartType' then {kill_v}() end "
+        f"if Enum.PartType.Cylinder.Name~='Cylinder' then {detect_var}=true {kill_v}() end "
+        f"if Enum.PartType.Cylinder.Value~=2 then {detect_var}=true {kill_v}() end "
+        f"if {ostr_v}(Enum.PartType.Cylinder.EnumType)~='PartType' then {detect_var}=true {kill_v}() end "
         f"do local {part4_v}=Instance.new('Part') "
         f"local {shape1_ok_v}={opcall_v}(function() {part4_v}.Shape=Enum.PartType.Cylinder end) "
         f"local {shape2_ok_v}={opcall_v}(function() {part4_v}.Shape='Cylinder' end) "
-        f"if not {shape1_ok_v} or not {shape2_ok_v} then {kill_v}() end "
+        f"if not {shape1_ok_v} or not {shape2_ok_v} then {detect_var}=true {kill_v}() end "
         f"{part4_v}:Destroy() "
         f"end "
         f"do local {pkg_v}=package "
         f"if {otype_v}({pkg_v})=='table' then "
-        f"if rawget({pkg_v},{enc_call('lune')}) or rawget({pkg_v},{enc_call('lute')}) or rawget({pkg_v},{enc_call('wally')}) or rawget({pkg_v},{enc_call('rojo')}) or rawget({pkg_v},{enc_call('config')}) then {kill_v}() end "
+        f"if rawget({pkg_v},{enc_call('lune')}) or rawget({pkg_v},{enc_call('lute')}) or rawget({pkg_v},{enc_call('wally')}) or rawget({pkg_v},{enc_call('rojo')}) or rawget({pkg_v},{enc_call('config')}) then {detect_var}=true {kill_v}() end "
         f"end end "
-        f"if os and os.execute~=nil then {kill_v}() end "
-        f"if io and io.open and io.read then {kill_v}() end "
+        f"if os and os.execute~=nil then {detect_var}=true {kill_v}() end "
+        f"if io and io.open and io.read then {detect_var}=true {kill_v}() end "
         f"do local {lt_v}=Instance.new('LocalizationTable') "
         f"{lt_v}.SourceLocaleId='en' "
         f"{lt_v}:SetEntries({lt_entries_literal()}) "
@@ -1767,7 +1818,7 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
         f"if not {lt_ok_v} then break end "
         f"end "
         f"{lt_v}:Destroy() "
-        f"if not {lt_ok_v} then {kill_v}() end "
+        f"if not {lt_ok_v} then {detect_var}=true {kill_v}() end "
         f"end "
     )
 
@@ -1777,11 +1828,11 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
     getfenv_probe_check = (
         f"if getfenv and setfenv then "
         f"local {genvres_v}=getfenv(0) or getfenv() "
-        f"if {genvres_v} and ({genvres_v}.lune or {genvres_v}.lute or {genvres_v}.wally or {genvres_v}.rojo or {genvres_v}.process or {genvres_v}.fs or {genvres_v}.io) then {kill_v}() end "
+        f"if {genvres_v} and ({genvres_v}.lune or {genvres_v}.lute or {genvres_v}.wally or {genvres_v}.rojo or {genvres_v}.process or {genvres_v}.fs or {genvres_v}.io) then {detect_var}=true {kill_v}() end "
         f"end "
-        f"if _G.game==nil and _G.workspace==nil and ({opcall_v}(require,{enc_call('non_existent_module')}) or _G.require~=nil) then {kill_v}() end "
-        f"if _G.process and _G.process.exit then {kill_v}() end "
-        f"if _G.script and _G.script.Parent==nil and _G.script.Name==nil then {kill_v}() end "
+        f"if _G.game==nil and _G.workspace==nil and ({opcall_v}(require,{enc_call('non_existent_module')}) or _G.require~=nil) then {detect_var}=true {kill_v}() end "
+        f"if _G.process and _G.process.exit then {detect_var}=true {kill_v}() end "
+        f"if _G.script and _G.script.Parent==nil and _G.script.Name==nil then {detect_var}=true {kill_v}() end "
     )
 
     obj_trap_v = gen_name()
@@ -1796,7 +1847,7 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
         f"local {obj_trap_v}=setmetatable({{}},{obj_trap_mt_v}) "
         f"local {obj_trap_fn_v}=function({obj_trap_px_v}) return {ostr_v}({obj_trap_px_v}) end "
         f"{obj_trap_fn_v}({obj_trap_v}) "
-        f"if not {obj_trap_hit_v} then {kill_v}() end "
+        f"if not {obj_trap_hit_v} then {detect_var}=true {kill_v}() end "
         f"end "
     )
 
@@ -1817,55 +1868,55 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
         f"local {ostr_v}=tostring "
         f"local {odbg_v}=debug "
         f"local {db_v}=debug "
-        f"if {otype_v}(rawget)~='function' then {kill_v}() end "
-        f"if {otype_v}(rawset)~='function' then {kill_v}() end "
-        f"if {otype_v}(setmetatable)~='function' then {kill_v}() end "
-        f"if {otype_v}(getmetatable)~='function' then {kill_v}() end "
-        f"if {otype_v}(pcall)~='function' then {kill_v}() end "
-        f"if {otype_v}(xpcall)~='function' then {kill_v}() end "
-        f"if {otype_v}(error)~='function' then {kill_v}() end "
-        f"if {otype_v}(type)~='function' then {kill_v}() end "
-        f"if {otype_v}(tostring)~='function' then {kill_v}() end "
-        f"if {otype_v}(tonumber)~='function' then {kill_v}() end "
-        f"if {otype_v}(select)~='function' then {kill_v}() end "
-        f"if {otype_v}(ipairs)~='function' then {kill_v}() end "
-        f"if {otype_v}(pairs)~='function' then {kill_v}() end "
-        f"if {otype_v}(next)~='function' then {kill_v}() end "
-        f"if {otype_v}(unpack or table.unpack)~='function' then {kill_v}() end "
-        f"if {otype_v}(string.byte)~='function' then {kill_v}() end "
-        f"if {otype_v}(string.char)~='function' then {kill_v}() end "
-        f"if {otype_v}(string.len)~='function' then {kill_v}() end "
-        f"if {otype_v}(string.sub)~='function' then {kill_v}() end "
-        f"if {otype_v}(string.rep)~='function' then {kill_v}() end "
-        f"if {otype_v}(string.find)~='function' then {kill_v}() end "
-        f"if {otype_v}(string.format)~='function' then {kill_v}() end "
-        f"if {otype_v}(table.concat)~='function' then {kill_v}() end "
-        f"if {otype_v}(table.insert)~='function' then {kill_v}() end "
-        f"if {otype_v}(table.remove)~='function' then {kill_v}() end "
-        f"if {otype_v}(math.floor)~='function' then {kill_v}() end "
-        f"if {otype_v}(math.abs)~='function' then {kill_v}() end "
-        f"if {otype_v}(math.huge)~='number' then {kill_v}() end "
-        f"if {otype_v}(_VERSION)~='string' then {kill_v}() end "
-        f"if not(1/0==math.huge) then {kill_v}() end "
-        f"if not(math.huge==math.huge*2) then {kill_v}() end "
-        f"if not(0/0~=0/0) then {kill_v}() end "
-        f"if not(-1/0==-math.huge) then {kill_v}() end "
-        f"if math.abs(-{m1})~={m1} then {kill_v}() end "
-        f"if math.floor({m1}+0.9)~={m1} then {kill_v}() end "
-        f"do local {ok_v},{er_v}={opcall_v}(function() error({m1}) end) if {ok_v} then {kill_v}() end if {otype_v}({er_v})~='string' then {kill_v}() end end "
-        f"do local {ti_v}=os and {otype_v}(os.clock)=='function' and os.clock or ({otype_v}(tick)=='function' and tick) or nil local {t0_v}={ti_v} and {ti_v}() or 0 local {acc_v}=0 for {loop2_v}=1,{loop_count} do {acc_v}={acc_v}+1 end local {t1_v}={ti_v} and {ti_v}() or 0 if {acc_v}~={loop_count} then {kill_v}() end if {ti_v} and ({t1_v}-{t0_v})>{timing_limit} then {kill_v}() end end "
-        f"do local {tb_v}={{}} local {trap_v}=false local {mt_v}={{__newindex=function() {trap_v}=true end,__index=function() {trap_v}=true end}} setmetatable({tb_v},{mt_v}) local {ok_v}={opcall_v}(function() {tb_v}[{m2}]={m3} end) setmetatable({tb_v},nil) if not {trap_v} then {kill_v}() end end "
-        f"do local {fn_v}=function({fnparam_x_v}) return {fnparam_x_v}*{m2}+{m3} end if {otype_v}({fn_v})~='function' then {kill_v}() end if {fn_v}(0)~={m3} then {kill_v}() end if {fn_v}(1)~={m2}+{m3} then {kill_v}() end local {ok_v},{er_v}={opcall_v}({fn_v},'z') if {ok_v} then {kill_v}() end end "
-        f"do local {nstr_v}={ostr_v}({m1}+{m2}) if {otype_v}({nstr_v})~='string' then {kill_v}() end if tonumber({nstr_v})~=({m1}+{m2}) then {kill_v}() end end "
-        f"do if {otype_v}({m1})~='number' then {kill_v}() end if {otype_v}('')~='string' then {kill_v}() end if {otype_v}({{}})~='table' then {kill_v}() end if {otype_v}(nil)~='nil' then {kill_v}() end if {otype_v}(true)~='boolean' then {kill_v}() end if {otype_v}({otype_v})~='function' then {kill_v}() end end "
-        f"do local {ch_v}={ostr_v}({m1}):rep(3) if #{ch_v}~=3*#{ostr_v}({m1}) then {kill_v}() end end "
+        f"if {otype_v}(rawget)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(rawset)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(setmetatable)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(getmetatable)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(pcall)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(xpcall)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(error)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(type)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(tostring)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(tonumber)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(select)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(ipairs)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(pairs)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(next)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(unpack or table.unpack)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(string.byte)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(string.char)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(string.len)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(string.sub)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(string.rep)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(string.find)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(string.format)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(table.concat)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(table.insert)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(table.remove)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(math.floor)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(math.abs)~='function' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(math.huge)~='number' then {detect_var}=true {kill_v}() end "
+        f"if {otype_v}(_VERSION)~='string' then {detect_var}=true {kill_v}() end "
+        f"if not(1/0==math.huge) then {detect_var}=true {kill_v}() end "
+        f"if not(math.huge==math.huge*2) then {detect_var}=true {kill_v}() end "
+        f"if not(0/0~=0/0) then {detect_var}=true {kill_v}() end "
+        f"if not(-1/0==-math.huge) then {detect_var}=true {kill_v}() end "
+        f"if math.abs(-{m1})~={m1} then {detect_var}=true {kill_v}() end "
+        f"if math.floor({m1}+0.9)~={m1} then {detect_var}=true {kill_v}() end "
+        f"do local {ok_v},{er_v}={opcall_v}(function() error({m1}) end) if {ok_v} then {detect_var}=true {kill_v}() end if {otype_v}({er_v})~='string' then {detect_var}=true {kill_v}() end end "
+        f"do local {ti_v}=os and {otype_v}(os.clock)=='function' and os.clock or ({otype_v}(tick)=='function' and tick) or nil local {t0_v}={ti_v} and {ti_v}() or 0 local {acc_v}=0 for {loop2_v}=1,{loop_count} do {acc_v}={acc_v}+1 end local {t1_v}={ti_v} and {ti_v}() or 0 if {acc_v}~={loop_count} then {detect_var}=true {kill_v}() end if {ti_v} and ({t1_v}-{t0_v})>{timing_limit} then {detect_var}=true {kill_v}() end end "
+        f"do local {tb_v}={{}} local {trap_v}=false local {mt_v}={{__newindex=function() {trap_v}=true end,__index=function() {trap_v}=true end}} setmetatable({tb_v},{mt_v}) local {ok_v}={opcall_v}(function() {tb_v}[{m2}]={m3} end) setmetatable({tb_v},nil) if not {trap_v} then {detect_var}=true {kill_v}() end end "
+        f"do local {fn_v}=function({fnparam_x_v}) return {fnparam_x_v}*{m2}+{m3} end if {otype_v}({fn_v})~='function' then {detect_var}=true {kill_v}() end if {fn_v}(0)~={m3} then {detect_var}=true {kill_v}() end if {fn_v}(1)~={m2}+{m3} then {detect_var}=true {kill_v}() end local {ok_v},{er_v}={opcall_v}({fn_v},'z') if {ok_v} then {detect_var}=true {kill_v}() end end "
+        f"do local {nstr_v}={ostr_v}({m1}+{m2}) if {otype_v}({nstr_v})~='string' then {detect_var}=true {kill_v}() end if tonumber({nstr_v})~=({m1}+{m2}) then {detect_var}=true {kill_v}() end end "
+        f"do if {otype_v}({m1})~='number' then {detect_var}=true {kill_v}() end if {otype_v}('')~='string' then {detect_var}=true {kill_v}() end if {otype_v}({{}})~='table' then {detect_var}=true {kill_v}() end if {otype_v}(nil)~='nil' then {detect_var}=true {kill_v}() end if {otype_v}(true)~='boolean' then {detect_var}=true {kill_v}() end if {otype_v}({otype_v})~='function' then {detect_var}=true {kill_v}() end end "
+        f"do local {ch_v}={ostr_v}({m1}):rep(3) if #{ch_v}~=3*#{ostr_v}({m1}) then {detect_var}=true {kill_v}() end end "
         f"local {ev_v}=(getfenv and getfenv(0)) or _ENV or {{}} "
-        f"if {otype_v}({ev_v})~='table' then {kill_v}() end "
+        f"if {otype_v}({ev_v})~='table' then {detect_var}=true {kill_v}() end "
         f"{dc} "
         f"{exec_checks} "
-        f"if rawget({ev_v},'__BREAKPOINT__')~=nil then {kill_v}() end "
-        f"if rawget({ev_v},'__DEBUG__')~=nil then {kill_v}() end "
-        f"if rawget({ev_v},'__ATTACHED__')~=nil then {kill_v}() end "
+        f"if rawget({ev_v},'__BREAKPOINT__')~=nil then {detect_var}=true {kill_v}() end "
+        f"if rawget({ev_v},'__DEBUG__')~=nil then {detect_var}=true {kill_v}() end "
+        f"if rawget({ev_v},'__ATTACHED__')~=nil then {detect_var}=true {kill_v}() end "
         f"do local {lreq_v}=require "
         f"local {lenv1_v}=_G "
         f"if type({lenv1_v})=='table' then {le_v}={lenv1_v} {lune_check_g} {lute_check_g} {js_env_check_g} end "
@@ -1884,12 +1935,12 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
         f"local {dfn_v}={{{otype_v},{opcall_v},{oerror_v},{ostr_v},tonumber,rawget,rawset,setmetatable,getmetatable,select,ipairs,pairs,next,string.byte,string.char,string.sub,string.find,string.format,table.concat,table.insert,table.remove,math.floor,math.abs}} "
         f"if {dmp_v} then for _,{fn_v} in ipairs({dfn_v}) do "
         f"local {ok_v}={opcall_v}({dmp_v},{fn_v}) "
-        f"if {ok_v} then {kill_v}() end "
+        f"if {ok_v} then {detect_var}=true {kill_v}() end "
         f"end end "
         f"end "
         f"do local {dc_v}={sus_v}>0 "
         f"local {ok_v}=pcall(function() end) "
-        f"if {dc_v} then print({decoy_enc}) {kill_v}() end "
+        f"if {dc_v} then print({decoy_enc}) {detect_var}=true {kill_v}() end "
         f"end "
         f"{tostring_trap_check}"
         f"{risky_checks}"
@@ -1988,93 +2039,93 @@ def build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=None, target="
         f"local {sus_v}=0 ",
         f"local {spam_v}=false ",
         f"local {kill_v} {kill_v}={kill_body} ",
-        f"if (1/0~=math.huge) or (-1/0~=-math.huge) or (0/0==0/0) or (math.huge~=math.huge*2) or (math.huge+1~=math.huge) or (math.abs(-5)~=5) or (math.floor(3.7)~=3) or (math.ceil(3.2)~=4) or (1e308*10~=math.huge) then {kill_v}() end ",
-        f"if (type(1)~='number') or (type('')~='string') or (type(true)~='boolean') or (type({{}})~='table') or (type(function() end)~='function') or (type(nil)~='nil') then {kill_v}() end ",
-        f"if typeof and ((typeof(1)~='number') or (typeof('')~='string') or (typeof({{}})~='table')) then {kill_v}() end ",
+        f"if (1/0~=math.huge) or (-1/0~=-math.huge) or (0/0==0/0) or (math.huge~=math.huge*2) or (math.huge+1~=math.huge) or (math.abs(-5)~=5) or (math.floor(3.7)~=3) or (math.ceil(3.2)~=4) or (1e308*10~=math.huge) then {detect_var}=true {kill_v}() end ",
+        f"if (type(1)~='number') or (type('')~='string') or (type(true)~='boolean') or (type({{}})~='table') or (type(function() end)~='function') or (type(nil)~='nil') then {detect_var}=true {kill_v}() end ",
+        f"if typeof and ((typeof(1)~='number') or (typeof('')~='string') or (typeof({{}})~='table')) then {detect_var}=true {kill_v}() end ",
         (
-        f"if ((15&1)~=1) or ((2|1)~=3) or ((5~5)~=0) or ((1<<3)~=8) or ((8>>3)~=1) or ((~0&4294967295)~=4294967295) or ((17//3)~=5) then {kill_v}() end "
+        f"if ((15&1)~=1) or ((2|1)~=3) or ((5~5)~=0) or ((1<<3)~=8) or ((8>>3)~=1) or ((~0&4294967295)~=4294967295) or ((17//3)~=5) then {detect_var}=true {kill_v}() end "
         if target in ("lua53", "lua54", "lua55", "fivem")
         else (
-            f"if (bit.band(15,1)~=1) or (bit.bor(2,1)~=3) or (bit.bxor(5,5)~=0) or (bit.lshift(1,3)~=8) or (bit.rshift(8,3)~=1) or (bit.rol(1,1)~=2) or (bit.bnot(0)~=-1) then {kill_v}() end "
+            f"if (bit.band(15,1)~=1) or (bit.bor(2,1)~=3) or (bit.bxor(5,5)~=0) or (bit.lshift(1,3)~=8) or (bit.rshift(8,3)~=1) or (bit.rol(1,1)~=2) or (bit.bnot(0)~=-1) then {detect_var}=true {kill_v}() end "
             if target in ("luajit", "glua")
             else (
-                f"if (bit32.band(15,1)~=1) or (bit32.bor(2,1)~=3) or (bit32.bxor(5,5)~=0) or (bit32.lshift(1,3)~=8) or (bit32.rshift(8,3)~=1) or (bit32.lrotate(1,1)~=2) or (bit32.bnot(0)~=0xFFFFFFFF) or (bit32.arshift(-16,2)~=0xFFFFFFFC) or (bit32.extract(0xABCD,4,8)~=0xBC) then {kill_v}() end "
+                f"if (bit32.band(15,1)~=1) or (bit32.bor(2,1)~=3) or (bit32.bxor(5,5)~=0) or (bit32.lshift(1,3)~=8) or (bit32.rshift(8,3)~=1) or (bit32.lrotate(1,1)~=2) or (bit32.bnot(0)~=0xFFFFFFFF) or (bit32.arshift(-16,2)~=0xFFFFFFFC) or (bit32.extract(0xABCD,4,8)~=0xBC) then {detect_var}=true {kill_v}() end "
                 if target in ("lua52", "luau", "roblox")
                 else ""
             )
         )
     ),
-        f"if table.freeze and table.isfrozen then local {tf_v}={{k=1}} if table.isfrozen({tf_v}) then {kill_v}() end local {ret_v}=table.freeze({tf_v}) if {ret_v}~={tf_v} or not table.isfrozen({tf_v}) then {kill_v}() end local {ok1_v}=pcall(function() {tf_v}.k=2 end) if {ok1_v} then {kill_v}() end local {ok2_v}=pcall(function() {tf_v}.newk=3 end) if {ok2_v} then {kill_v}() end local {ok3_v}=pcall(function() table.insert({tf_v},4) end) if {ok3_v} then {kill_v}() end end ",
-        f"if table.clone then local {src_v}={{a=10,b=20}} local {cl_v}=table.clone({src_v}) if {cl_v}=={src_v} or {cl_v}.a~=10 or {cl_v}.b~=20 then {kill_v}() end end ",
-        f"if table.find then local {arr_v}={{11,22,33}} if table.find({arr_v},22)~=2 or table.find({arr_v},99)~=nil then {kill_v}() end end ",
-        f"if rawlen and (rawlen({{1,2,3,4}})~=4 or rawlen('hello')~=5) then {kill_v}() end ",
-        f"if rawequal and (not rawequal(123,123) or rawequal(123,456) or not rawequal('a','a')) then {kill_v}() end ",
-        f"do local {lock_v}=setmetatable({{}},{{__metatable='protected'}}) if getmetatable({lock_v})~='protected' then {kill_v}() end local {ok_v}=pcall(setmetatable,{lock_v},{{}}) if {ok_v} then {kill_v}() end local {mt_t_v}=setmetatable({{}},{{__index={{a=42}}}}) if {mt_t_v}.a~=42 then {kill_v}() end rawset({mt_t_v},'a',99) if rawget({mt_t_v},'a')~=99 or {mt_t_v}.a~=99 then {kill_v}() end local {trap_hit_v}=false local {mt_o_v}=setmetatable({{}},{{__tostring=function() {trap_hit_v}=true return {tok_call} end}}) if tostring({mt_o_v})~={tok_call} or not {trap_hit_v} then {kill_v}() end end ",
-        f"if string.dump then local {ok_v}=pcall(string.dump,print) if {ok_v} then {kill_v}() end end ",
-        f"if debug and debug.gethook and debug.gethook()~=nil then {kill_v}() end ",
+        f"if table.freeze and table.isfrozen then local {tf_v}={{k=1}} if table.isfrozen({tf_v}) then {detect_var}=true {kill_v}() end local {ret_v}=table.freeze({tf_v}) if {ret_v}~={tf_v} or not table.isfrozen({tf_v}) then {detect_var}=true {kill_v}() end local {ok1_v}=pcall(function() {tf_v}.k=2 end) if {ok1_v} then {detect_var}=true {kill_v}() end local {ok2_v}=pcall(function() {tf_v}.newk=3 end) if {ok2_v} then {detect_var}=true {kill_v}() end local {ok3_v}=pcall(function() table.insert({tf_v},4) end) if {ok3_v} then {detect_var}=true {kill_v}() end end ",
+        f"if table.clone then local {src_v}={{a=10,b=20}} local {cl_v}=table.clone({src_v}) if {cl_v}=={src_v} or {cl_v}.a~=10 or {cl_v}.b~=20 then {detect_var}=true {kill_v}() end end ",
+        f"if table.find then local {arr_v}={{11,22,33}} if table.find({arr_v},22)~=2 or table.find({arr_v},99)~=nil then {detect_var}=true {kill_v}() end end ",
+        f"if rawlen and (rawlen({{1,2,3,4}})~=4 or rawlen('hello')~=5) then {detect_var}=true {kill_v}() end ",
+        f"if rawequal and (not rawequal(123,123) or rawequal(123,456) or not rawequal('a','a')) then {detect_var}=true {kill_v}() end ",
+        f"do local {lock_v}=setmetatable({{}},{{__metatable='protected'}}) if getmetatable({lock_v})~='protected' then {detect_var}=true {kill_v}() end local {ok_v}=pcall(setmetatable,{lock_v},{{}}) if {ok_v} then {detect_var}=true {kill_v}() end local {mt_t_v}=setmetatable({{}},{{__index={{a=42}}}}) if {mt_t_v}.a~=42 then {detect_var}=true {kill_v}() end rawset({mt_t_v},'a',99) if rawget({mt_t_v},'a')~=99 or {mt_t_v}.a~=99 then {detect_var}=true {kill_v}() end local {trap_hit_v}=false local {mt_o_v}=setmetatable({{}},{{__tostring=function() {trap_hit_v}=true return {tok_call} end}}) if tostring({mt_o_v})~={tok_call} or not {trap_hit_v} then {detect_var}=true {kill_v}() end end ",
+        f"if string.dump then local {ok_v}=pcall(string.dump,print) if {ok_v} then {detect_var}=true {kill_v}() end end ",
+        f"if debug and debug.gethook and debug.gethook()~=nil then {detect_var}=true {kill_v}() end ",
         f"do local {p_tbl_v}={{}} local {s_sentinel_v}={{}} local {h_calls_v}=0 "
         f"local {w_mt_v}=setmetatable({p_tbl_v},{{__index=function(_,{sem_k_v}) {h_calls_v}={sem_k_v} return {s_sentinel_v} end,__metatable=false}}) "
         f"local {ok_sem_v}=({w_mt_v}=={p_tbl_v}) and ({h_calls_v}==0) and (next({{}})==nil) and (rawget({{1}},1)==1) and (type(type)=='function') and (tonumber('1')==1) "
         f"if {ok_sem_v} then "
         f"{ok_sem_v}=({p_tbl_v}[1]=={s_sentinel_v}) and ({h_calls_v}==1) and (getmetatable({p_tbl_v})==false) and (rawset({p_tbl_v},1,{s_sentinel_v})=={p_tbl_v}) and (rawget({p_tbl_v},1)=={s_sentinel_v}) "
         f"end "
-        f"if not {ok_sem_v} then {kill_v}() end end ",
+        f"if not {ok_sem_v} then {detect_var}=true {kill_v}() end end ",
     ]
 
     if level == "full":
         parts.append(
-            f"do local {p_ok_v},{p_msg_v}=pcall(function() error({tok_call},0) end) if {p_ok_v}~=false or {p_msg_v}~={tok_call} then {kill_v}() end end "
+            f"do local {p_ok_v},{p_msg_v}=pcall(function() error({tok_call},0) end) if {p_ok_v}~=false or {p_msg_v}~={tok_call} then {detect_var}=true {kill_v}() end end "
         )
         parts.append(
-            f"do local {f1_v}=function() end local {f2_v}=function() end if tostring({f1_v})~=tostring({f1_v}) or tostring({f1_v})==tostring({f2_v}) then {kill_v}() end end "
+            f"do local {f1_v}=function() end local {f2_v}=function() end if tostring({f1_v})~=tostring({f1_v}) or tostring({f1_v})==tostring({f2_v}) then {detect_var}=true {kill_v}() end end "
         )
 
     if target == "luau":
         parts.append(
             f"if debug and debug.info then "
-            f"do local {cf_v}=function() return 1 end local {s_v},{l_v},{a_v},{v_v}=debug.info({cf_v},'slan') if {s_v}=='[C]' or {l_v}<1 or {a_v}~=0 or {v_v}~=false then {kill_v}() end end "
+            f"do local {cf_v}=function() return 1 end local {s_v},{l_v},{a_v},{v_v}=debug.info({cf_v},'slan') if {s_v}=='[C]' or {l_v}<1 or {a_v}~=0 or {v_v}~=false then {detect_var}=true {kill_v}() end end "
             f"local {cfns_v}={{type,pcall,xpcall,error,setmetatable,getmetatable,rawget,rawset,select,tonumber,tostring,pairs,ipairs,next,string.byte,string.char,string.sub,string.len,string.find,table.insert,table.remove,table.concat,math.floor,math.ceil,math.abs,bit32.band,bit32.bxor,bit32.bor,bit32.lshift,bit32.rshift,coroutine.create,coroutine.resume,coroutine.yield,coroutine.status}} "
-            f"for _,{fn_v} in ipairs({cfns_v}) do if debug.info({fn_v},'s')~='[C]' or debug.info({fn_v},'l')~=-1 then {kill_v}() end end "
-            f"if debug.getinfo then if debug.getinfo(pcall).what~='C' or debug.getinfo(type).what~='C' or debug.getinfo(setmetatable).what~='C' then {kill_v}() end end "
+            f"for _,{fn_v} in ipairs({cfns_v}) do if debug.info({fn_v},'s')~='[C]' or debug.info({fn_v},'l')~=-1 then {detect_var}=true {kill_v}() end end "
+            f"if debug.getinfo then if debug.getinfo(pcall).what~='C' or debug.getinfo(type).what~='C' or debug.getinfo(setmetatable).what~='C' then {detect_var}=true {kill_v}() end end "
             f"end "
         )
         parts.append(
             f"if buffer and type(buffer)=='table' and buffer.create and buffer.readu8 and buffer.writeu8 then "
-            f"local {buf_v}=buffer.create(4) if buffer.len({buf_v})~=4 then {kill_v}() end buffer.writeu8({buf_v},0,137) buffer.writeu8({buf_v},1,99) if buffer.readu8({buf_v},0)~=137 or buffer.readu8({buf_v},1)~=99 then {kill_v}() end "
+            f"local {buf_v}=buffer.create(4) if buffer.len({buf_v})~=4 then {detect_var}=true {kill_v}() end buffer.writeu8({buf_v},0,137) buffer.writeu8({buf_v},1,99) if buffer.readu8({buf_v},0)~=137 or buffer.readu8({buf_v},1)~=99 then {detect_var}=true {kill_v}() end "
             f"end "
         )
         parts.append(
             f"do local {ev_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
-            f"if rawget({ev_v},'__DEBUG__') or rawget({ev_v},'__BREAKPOINT__') or rawget({ev_v},'__ATTACHED__') or rawget({ev_v},'MobDebug') or rawget({ev_v},'remdebug') or rawget({ev_v},'ldb') or rawget({ev_v},'BreakpointHook') then {kill_v}() end "
+            f"if rawget({ev_v},'__DEBUG__') or rawget({ev_v},'__BREAKPOINT__') or rawget({ev_v},'__ATTACHED__') or rawget({ev_v},'MobDebug') or rawget({ev_v},'remdebug') or rawget({ev_v},'ldb') or rawget({ev_v},'BreakpointHook') then {detect_var}=true {kill_v}() end "
             f"end "
         )
     elif target == "luajit":
         ssv_v = gen_name()
         parts.append(
-            f"if type(jit)~='table' or type(jit.version)~='string' or type(jit.os)~='string' or type(jit.arch)~='string' then {kill_v}() end "
+            f"if type(jit)~='table' or type(jit.version)~='string' or type(jit.os)~='string' or type(jit.arch)~='string' then {detect_var}=true {kill_v}() end "
         )
         parts.append(
             f"if debug and debug.getinfo then "
-            f"do local {cf_v}=function() return 1 end local {s_v}=debug.getinfo({cf_v},'S').short_src local {l_v}=debug.getinfo({cf_v},'S').linedefined if {s_v}=='[C]' or {s_v}:sub(1,9)=='[builtin:' or {l_v}<1 then {kill_v}() end end "
+            f"do local {cf_v}=function() return 1 end local {s_v}=debug.getinfo({cf_v},'S').short_src local {l_v}=debug.getinfo({cf_v},'S').linedefined if {s_v}=='[C]' or {s_v}:sub(1,9)=='[builtin:' or {l_v}<1 then {detect_var}=true {kill_v}() end end "
             f"local {cfns_v}={{type,pcall,xpcall,error,setmetatable,getmetatable,rawget,rawset,select,tonumber,tostring,pairs,ipairs,next,string.byte,string.char,string.sub,string.len,string.find,table.insert,table.remove,table.concat,math.floor,math.ceil,math.abs,coroutine.create,coroutine.resume,coroutine.yield,coroutine.status}} "
-            f"for _,{fn_v} in ipairs({cfns_v}) do local {ssv_v}=debug.getinfo({fn_v},'S').short_src if {ssv_v}~='[C]' and {ssv_v}:sub(1,9)~='[builtin:' then {kill_v}() end end "
-            f"if debug.getinfo(pcall).what~='C' or debug.getinfo(type).what~='C' or debug.getinfo(setmetatable).what~='C' then {kill_v}() end "
+            f"for _,{fn_v} in ipairs({cfns_v}) do local {ssv_v}=debug.getinfo({fn_v},'S').short_src if {ssv_v}~='[C]' and {ssv_v}:sub(1,9)~='[builtin:' then {detect_var}=true {kill_v}() end end "
+            f"if debug.getinfo(pcall).what~='C' or debug.getinfo(type).what~='C' or debug.getinfo(setmetatable).what~='C' then {detect_var}=true {kill_v}() end "
             f"end "
         )
         parts.append(
             f"do local {ev_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
-            f"if rawget({ev_v},'__DEBUG__') or rawget({ev_v},'__BREAKPOINT__') or rawget({ev_v},'__ATTACHED__') or rawget({ev_v},'MobDebug') or rawget({ev_v},'remdebug') or rawget({ev_v},'ldb') or rawget({ev_v},'BreakpointHook') then {kill_v}() end "
+            f"if rawget({ev_v},'__DEBUG__') or rawget({ev_v},'__BREAKPOINT__') or rawget({ev_v},'__ATTACHED__') or rawget({ev_v},'MobDebug') or rawget({ev_v},'remdebug') or rawget({ev_v},'ldb') or rawget({ev_v},'BreakpointHook') then {detect_var}=true {kill_v}() end "
             f"end "
         )
     elif target == "glua":
         ssv_v = gen_name()
         jver_v = gen_name()
         parts.append(
-            f"if _VERSION~='Lua 5.1' then {kill_v}() end "
+            f"if _VERSION~='Lua 5.1' then {detect_var}=true {kill_v}() end "
         )
         parts.append(
-            f"if type(jit)~='table' or type(jit.version)~='string' or type(jit.os)~='string' or type(jit.arch)~='string' then {kill_v}() end "
-            f"do local {jver_v}=jit.version if {jver_v}:sub(1,6)~='LuaJIT' then {kill_v}() end end "
+            f"if type(jit)~='table' or type(jit.version)~='string' or type(jit.os)~='string' or type(jit.arch)~='string' then {detect_var}=true {kill_v}() end "
+            f"do local {jver_v}=jit.version if {jver_v}:sub(1,6)~='LuaJIT' then {detect_var}=true {kill_v}() end end "
         )
         # GMod replaces the global `type` with a plain Lua function
         # (garrysmod/lua/includes/util.lua), so it must not be required to be a
@@ -2083,99 +2134,99 @@ def build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=None, target="
         # state it is nil, so only reject a non-boolean non-nil value.
         parts.append(
             f"if debug and debug.getinfo then "
-            f"do local {cf_v}=function() return 1 end local {s_v}=debug.getinfo({cf_v},'S').short_src local {l_v}=debug.getinfo({cf_v},'S').linedefined if {s_v}=='[C]' or {l_v}<1 then {kill_v}() end end "
+            f"do local {cf_v}=function() return 1 end local {s_v}=debug.getinfo({cf_v},'S').short_src local {l_v}=debug.getinfo({cf_v},'S').linedefined if {s_v}=='[C]' or {l_v}<1 then {detect_var}=true {kill_v}() end end "
             f"local {cfns_v}={{pcall,xpcall,error,setmetatable,getmetatable,rawget,rawset,select,tonumber,tostring,pairs,ipairs,next,string.byte,string.char,string.sub,string.len,string.find,table.insert,table.remove,table.concat,math.floor,math.ceil,math.abs,coroutine.create,coroutine.resume,coroutine.yield,coroutine.status}} "
-            f"for _,{fn_v} in ipairs({cfns_v}) do local {ssv_v}=debug.getinfo({fn_v},'S').short_src if {ssv_v}~='[C]' and {ssv_v}:sub(1,8)~='[builtin' then {kill_v}() end end "
-            f"if debug.getinfo(pcall).what~='C' or debug.getinfo(setmetatable).what~='C' then {kill_v}() end "
+            f"for _,{fn_v} in ipairs({cfns_v}) do local {ssv_v}=debug.getinfo({fn_v},'S').short_src if {ssv_v}~='[C]' and {ssv_v}:sub(1,8)~='[builtin' then {detect_var}=true {kill_v}() end end "
+            f"if debug.getinfo(pcall).what~='C' or debug.getinfo(setmetatable).what~='C' then {detect_var}=true {kill_v}() end "
             f"end "
         )
         parts.append(
             f"do local {ev_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
-            f"if rawget({ev_v},'__DEBUG__') or rawget({ev_v},'__BREAKPOINT__') or rawget({ev_v},'__ATTACHED__') or rawget({ev_v},'MobDebug') or rawget({ev_v},'remdebug') or rawget({ev_v},'ldb') or rawget({ev_v},'BreakpointHook') then {kill_v}() end "
-            f"if rawget({ev_v},'_R')~=nil then {kill_v}() end "
+            f"if rawget({ev_v},'__DEBUG__') or rawget({ev_v},'__BREAKPOINT__') or rawget({ev_v},'__ATTACHED__') or rawget({ev_v},'MobDebug') or rawget({ev_v},'remdebug') or rawget({ev_v},'ldb') or rawget({ev_v},'BreakpointHook') then {detect_var}=true {kill_v}() end "
+            f"if rawget({ev_v},'_R')~=nil then {detect_var}=true {kill_v}() end "
             f"end "
         )
         parts.append(
-            f"if type(SERVER)~='boolean' or type(CLIENT)~='boolean' or (MENU_DLL~=nil and type(MENU_DLL)~='boolean') then {kill_v}() end "
-            f"if SERVER and CLIENT then {kill_v}() end "
-            f"if type(hook)~='table' or type(hook.Add)~='function' or type(hook.Call)~='function' or type(hook.Remove)~='function' then {kill_v}() end "
-            f"if type(timer)~='table' or type(timer.Create)~='function' or type(timer.Simple)~='function' or type(timer.Exists)~='function' then {kill_v}() end "
-            f"if type(net)~='table' or type(net.Start)~='function' or type(net.Receive)~='function' then {kill_v}() end "
-            f"if type(concommand)~='table' or type(concommand.Add)~='function' then {kill_v}() end "
-            f"if type(cvars)~='table' or type(cvars.AddChangeCallback)~='function' then {kill_v}() end "
-            f"if type(game)~='table' or type(game.SinglePlayer)~='function' or type(game.GetMap)~='function' then {kill_v}() end "
-            f"if type(util)~='table' or type(util.TraceLine)~='function' then {kill_v}() end "
-            f"if type(ents)~='table' or type(ents.GetAll)~='function' or type(ents.FindByClass)~='function' then {kill_v}() end "
-            f"if type(debug.getregistry)~='function' then {kill_v}() end "
+            f"if type(SERVER)~='boolean' or type(CLIENT)~='boolean' or (MENU_DLL~=nil and type(MENU_DLL)~='boolean') then {detect_var}=true {kill_v}() end "
+            f"if SERVER and CLIENT then {detect_var}=true {kill_v}() end "
+            f"if type(hook)~='table' or type(hook.Add)~='function' or type(hook.Call)~='function' or type(hook.Remove)~='function' then {detect_var}=true {kill_v}() end "
+            f"if type(timer)~='table' or type(timer.Create)~='function' or type(timer.Simple)~='function' or type(timer.Exists)~='function' then {detect_var}=true {kill_v}() end "
+            f"if type(net)~='table' or type(net.Start)~='function' or type(net.Receive)~='function' then {detect_var}=true {kill_v}() end "
+            f"if type(concommand)~='table' or type(concommand.Add)~='function' then {detect_var}=true {kill_v}() end "
+            f"if type(cvars)~='table' or type(cvars.AddChangeCallback)~='function' then {detect_var}=true {kill_v}() end "
+            f"if type(game)~='table' or type(game.SinglePlayer)~='function' or type(game.GetMap)~='function' then {detect_var}=true {kill_v}() end "
+            f"if type(util)~='table' or type(util.TraceLine)~='function' then {detect_var}=true {kill_v}() end "
+            f"if type(ents)~='table' or type(ents.GetAll)~='function' or type(ents.FindByClass)~='function' then {detect_var}=true {kill_v}() end "
+            f"if type(debug.getregistry)~='function' then {detect_var}=true {kill_v}() end "
         )
     elif target == "lua51":
         parts.append(
-            f"if _VERSION~='Lua 5.1' then {kill_v}() end "
+            f"if _VERSION~='Lua 5.1' then {detect_var}=true {kill_v}() end "
         )
         parts.append(
             f"if debug and debug.getinfo then "
-            f"do local {cf_v}=function() return 1 end local {s_v}=debug.getinfo({cf_v},'S').short_src local {l_v}=debug.getinfo({cf_v},'S').linedefined if {s_v}=='[C]' or {l_v}<1 then {kill_v}() end end "
+            f"do local {cf_v}=function() return 1 end local {s_v}=debug.getinfo({cf_v},'S').short_src local {l_v}=debug.getinfo({cf_v},'S').linedefined if {s_v}=='[C]' or {l_v}<1 then {detect_var}=true {kill_v}() end end "
             f"local {cfns_v}={{type,pcall,xpcall,error,setmetatable,getmetatable,rawget,rawset,select,tonumber,tostring,pairs,ipairs,next,string.byte,string.char,string.sub,string.len,string.find,table.insert,table.remove,table.concat,math.floor,math.ceil,math.abs,coroutine.create,coroutine.resume,coroutine.yield,coroutine.status}} "
-            f"for _,{fn_v} in ipairs({cfns_v}) do if debug.getinfo({fn_v},'S').short_src~='[C]' then {kill_v}() end end "
-            f"if debug.getinfo(pcall).what~='C' or debug.getinfo(type).what~='C' or debug.getinfo(setmetatable).what~='C' then {kill_v}() end "
+            f"for _,{fn_v} in ipairs({cfns_v}) do if debug.getinfo({fn_v},'S').short_src~='[C]' then {detect_var}=true {kill_v}() end end "
+            f"if debug.getinfo(pcall).what~='C' or debug.getinfo(type).what~='C' or debug.getinfo(setmetatable).what~='C' then {detect_var}=true {kill_v}() end "
             f"end "
         )
         parts.append(
             f"do local {ev_v}=(getfenv and getfenv(0)) or _G or {{}} "
-            f"if rawget({ev_v},'__DEBUG__') or rawget({ev_v},'__BREAKPOINT__') or rawget({ev_v},'__ATTACHED__') or rawget({ev_v},'MobDebug') or rawget({ev_v},'remdebug') or rawget({ev_v},'ldb') or rawget({ev_v},'BreakpointHook') then {kill_v}() end "
+            f"if rawget({ev_v},'__DEBUG__') or rawget({ev_v},'__BREAKPOINT__') or rawget({ev_v},'__ATTACHED__') or rawget({ev_v},'MobDebug') or rawget({ev_v},'remdebug') or rawget({ev_v},'ldb') or rawget({ev_v},'BreakpointHook') then {detect_var}=true {kill_v}() end "
             f"end "
         )
     elif target == "fivem":
         parts.append(
-            f"if _VERSION~='Lua 5.4' then {kill_v}() end "
+            f"if _VERSION~='Lua 5.4' then {detect_var}=true {kill_v}() end "
         )
         parts.append(
             f"if debug and debug.getinfo then "
-            f"do local {cf_v}=function() return 1 end local {s_v}=debug.getinfo({cf_v},'S').short_src local {l_v}=debug.getinfo({cf_v},'S').linedefined if {s_v}=='[C]' or {l_v}<1 then {kill_v}() end end "
+            f"do local {cf_v}=function() return 1 end local {s_v}=debug.getinfo({cf_v},'S').short_src local {l_v}=debug.getinfo({cf_v},'S').linedefined if {s_v}=='[C]' or {l_v}<1 then {detect_var}=true {kill_v}() end end "
             f"local {cfns_v}={{type,pcall,xpcall,error,setmetatable,getmetatable,rawget,rawset,select,tonumber,tostring,pairs,ipairs,next,string.byte,string.char,string.sub,string.len,string.find,table.insert,table.remove,table.concat,math.floor,math.ceil,math.abs,coroutine.create,coroutine.resume,coroutine.yield,coroutine.status}} "
-            f"for _,{fn_v} in ipairs({cfns_v}) do if debug.getinfo({fn_v},'S').short_src~='[C]' then {kill_v}() end end "
-            f"if debug.getinfo(pcall).what~='C' or debug.getinfo(type).what~='C' or debug.getinfo(setmetatable).what~='C' then {kill_v}() end "
+            f"for _,{fn_v} in ipairs({cfns_v}) do if debug.getinfo({fn_v},'S').short_src~='[C]' then {detect_var}=true {kill_v}() end end "
+            f"if debug.getinfo(pcall).what~='C' or debug.getinfo(type).what~='C' or debug.getinfo(setmetatable).what~='C' then {detect_var}=true {kill_v}() end "
             f"end "
         )
         parts.append(
             f"do local {ev_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
-            f"if rawget({ev_v},'__DEBUG__') or rawget({ev_v},'__BREAKPOINT__') or rawget({ev_v},'__ATTACHED__') or rawget({ev_v},'MobDebug') or rawget({ev_v},'remdebug') or rawget({ev_v},'ldb') or rawget({ev_v},'BreakpointHook') then {kill_v}() end "
+            f"if rawget({ev_v},'__DEBUG__') or rawget({ev_v},'__BREAKPOINT__') or rawget({ev_v},'__ATTACHED__') or rawget({ev_v},'MobDebug') or rawget({ev_v},'remdebug') or rawget({ev_v},'ldb') or rawget({ev_v},'BreakpointHook') then {detect_var}=true {kill_v}() end "
             f"end "
         )
         dup_v = gen_name()
         rn_v = gen_name()
         gt_v = gen_name()
         parts.append(
-            f"if type(IsDuplicityVersion)~='function' then {kill_v}() end "
-            f"do local {dup_v}=IsDuplicityVersion() if type({dup_v})~='boolean' then {kill_v}() end end "
-            f"if type(GetCurrentResourceName)~='function' then {kill_v}() end "
-            f"do local {rn_v}=GetCurrentResourceName() if type({rn_v})~='string' or #{rn_v}==0 then {kill_v}() end end "
-            f"if type(GetInvokingResource)~='function' then {kill_v}() end "
+            f"if type(IsDuplicityVersion)~='function' then {detect_var}=true {kill_v}() end "
+            f"do local {dup_v}=IsDuplicityVersion() if type({dup_v})~='boolean' then {detect_var}=true {kill_v}() end end "
+            f"if type(GetCurrentResourceName)~='function' then {detect_var}=true {kill_v}() end "
+            f"do local {rn_v}=GetCurrentResourceName() if type({rn_v})~='string' or #{rn_v}==0 then {detect_var}=true {kill_v}() end end "
+            f"if type(GetInvokingResource)~='function' then {detect_var}=true {kill_v}() end "
             f"do pcall(GetInvokingResource) end "
-            f"if type(GetGameTimer)~='function' then {kill_v}() end "
-            f"do local {gt_v}=GetGameTimer() if type({gt_v})~='number' then {kill_v}() end end "
-            f"if type(Citizen)~='table' then {kill_v}() end "
-            f"if type(Citizen.CreateThread)~='function' or type(Citizen.Wait)~='function' or type(Citizen.Await)~='function' or type(Citizen.InvokeNative)~='function' then {kill_v}() end "
-            f"if type(CreateThread)~='function' or type(Wait)~='function' or type(AddEventHandler)~='function' or type(RegisterNetEvent)~='function' or type(TriggerEvent)~='function' then {kill_v}() end "
-            f"if type(exports)~='table' then {kill_v}() end "
+            f"if type(GetGameTimer)~='function' then {detect_var}=true {kill_v}() end "
+            f"do local {gt_v}=GetGameTimer() if type({gt_v})~='number' then {detect_var}=true {kill_v}() end end "
+            f"if type(Citizen)~='table' then {detect_var}=true {kill_v}() end "
+            f"if type(Citizen.CreateThread)~='function' or type(Citizen.Wait)~='function' or type(Citizen.Await)~='function' or type(Citizen.InvokeNative)~='function' then {detect_var}=true {kill_v}() end "
+            f"if type(CreateThread)~='function' or type(Wait)~='function' or type(AddEventHandler)~='function' or type(RegisterNetEvent)~='function' or type(TriggerEvent)~='function' then {detect_var}=true {kill_v}() end "
+            f"if type(exports)~='table' then {detect_var}=true {kill_v}() end "
         )
     elif target in ("lua52", "lua53", "lua54", "lua55"):
         ver_map = {"lua52": "Lua 5.2", "lua53": "Lua 5.3", "lua54": "Lua 5.4", "lua55": "Lua 5.5"}
         expected_ver = ver_map[target]
         parts.append(
-            f"if _VERSION~='{expected_ver}' then {kill_v}() end "
+            f"if _VERSION~='{expected_ver}' then {detect_var}=true {kill_v}() end "
         )
         parts.append(
             f"if debug and debug.getinfo then "
-            f"do local {cf_v}=function() return 1 end local {s_v}=debug.getinfo({cf_v},'S').short_src local {l_v}=debug.getinfo({cf_v},'S').linedefined if {s_v}=='[C]' or {l_v}<1 then {kill_v}() end end "
+            f"do local {cf_v}=function() return 1 end local {s_v}=debug.getinfo({cf_v},'S').short_src local {l_v}=debug.getinfo({cf_v},'S').linedefined if {s_v}=='[C]' or {l_v}<1 then {detect_var}=true {kill_v}() end end "
             f"local {cfns_v}={{type,pcall,xpcall,error,setmetatable,getmetatable,rawget,rawset,select,tonumber,tostring,pairs,ipairs,next,string.byte,string.char,string.sub,string.len,string.find,table.insert,table.remove,table.concat,math.floor,math.ceil,math.abs,coroutine.create,coroutine.resume,coroutine.yield,coroutine.status}} "
-            f"for _,{fn_v} in ipairs({cfns_v}) do if debug.getinfo({fn_v},'S').short_src~='[C]' then {kill_v}() end end "
-            f"if debug.getinfo(pcall).what~='C' or debug.getinfo(type).what~='C' or debug.getinfo(setmetatable).what~='C' then {kill_v}() end "
+            f"for _,{fn_v} in ipairs({cfns_v}) do if debug.getinfo({fn_v},'S').short_src~='[C]' then {detect_var}=true {kill_v}() end end "
+            f"if debug.getinfo(pcall).what~='C' or debug.getinfo(type).what~='C' or debug.getinfo(setmetatable).what~='C' then {detect_var}=true {kill_v}() end "
             f"end "
         )
         parts.append(
             f"do local {ev_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
-            f"if rawget({ev_v},'__DEBUG__') or rawget({ev_v},'__BREAKPOINT__') or rawget({ev_v},'__ATTACHED__') or rawget({ev_v},'MobDebug') or rawget({ev_v},'remdebug') or rawget({ev_v},'ldb') or rawget({ev_v},'BreakpointHook') then {kill_v}() end "
+            f"if rawget({ev_v},'__DEBUG__') or rawget({ev_v},'__BREAKPOINT__') or rawget({ev_v},'__ATTACHED__') or rawget({ev_v},'MobDebug') or rawget({ev_v},'remdebug') or rawget({ev_v},'ldb') or rawget({ev_v},'BreakpointHook') then {detect_var}=true {kill_v}() end "
             f"end "
         )
     else:
@@ -2207,52 +2258,52 @@ def build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=None, target="
         if level == "full":
             rbx_extra_c = (
                 f"if debug.info(Instance.new,'s')~='[C]' or debug.info(Instance.new,'l')~=-1 or "
-                f"debug.info(game.GetService,'s')~='[C]' or debug.info(game.GetService,'l')~=-1 then {kill_v}() end "
+                f"debug.info(game.GetService,'s')~='[C]' or debug.info(game.GetService,'l')~=-1 then {detect_var}=true {kill_v}() end "
             )
 
         parts.append(
-            f"if (typeof==nil) or (game==nil) or (workspace==nil) or (Instance==nil) or (Enum==nil) or (Vector3==nil) or (CFrame==nil) or (task==nil) then {kill_v}() end "
+            f"if (typeof==nil) or (game==nil) or (workspace==nil) or (Instance==nil) or (Enum==nil) or (Vector3==nil) or (CFrame==nil) or (task==nil) then {detect_var}=true {kill_v}() end "
         )
         parts.append(
             f"if debug and debug.info then "
-            f"do local {cf_v}=function() return 1 end local {s_v},{l_v}=debug.info({cf_v},'sl') if {s_v}=='[C]' or {l_v}<1 then {kill_v}() end end "
+            f"do local {cf_v}=function() return 1 end local {s_v},{l_v}=debug.info({cf_v},'sl') if {s_v}=='[C]' or {l_v}<1 then {detect_var}=true {kill_v}() end end "
             f"local {cfns_v}={{type,pcall,xpcall,error,setmetatable,getmetatable,rawget,rawset,select,tonumber,tostring,pairs,ipairs,next,string.byte,string.char,string.sub,string.len,table.insert,table.remove,table.concat,math.floor,math.abs,bit32.band,bit32.bxor}} "
-            f"for _,{fn_v} in ipairs({cfns_v}) do if debug.info({fn_v},'s')~='[C]' or debug.info({fn_v},'l')~=-1 then {kill_v}() end end "
+            f"for _,{fn_v} in ipairs({cfns_v}) do if debug.info({fn_v},'s')~='[C]' or debug.info({fn_v},'l')~=-1 then {detect_var}=true {kill_v}() end end "
             f"{rbx_extra_c}"
             f"end "
         )
         parts.append(
-            f"if typeof(game)~={enc_call('Instance')} or game.ClassName~={enc_call('DataModel')} then {kill_v}() end "
-            f"if typeof(workspace)~={enc_call('Instance')} or workspace.ClassName~={enc_call('Workspace')} then {kill_v}() end "
+            f"if typeof(game)~={enc_call('Instance')} or game.ClassName~={enc_call('DataModel')} then {detect_var}=true {kill_v}() end "
+            f"if typeof(workspace)~={enc_call('Instance')} or workspace.ClassName~={enc_call('Workspace')} then {detect_var}=true {kill_v}() end "
         )
         parts.append(
-            f"do local {plrs_v}=game:GetService({enc_call('Players')}) if typeof({plrs_v})~={enc_call('Instance')} or {plrs_v}.ClassName~={enc_call('Players')} then {kill_v}() end "
-            f"local {run_v}=game:GetService({enc_call('RunService')}) if typeof({run_v})~={enc_call('Instance')} or {run_v}.ClassName~={enc_call('RunService')} then {kill_v}() end "
+            f"do local {plrs_v}=game:GetService({enc_call('Players')}) if typeof({plrs_v})~={enc_call('Instance')} or {plrs_v}.ClassName~={enc_call('Players')} then {detect_var}=true {kill_v}() end "
+            f"local {run_v}=game:GetService({enc_call('RunService')}) if typeof({run_v})~={enc_call('Instance')} or {run_v}.ClassName~={enc_call('RunService')} then {detect_var}=true {kill_v}() end "
             f"local {http_ok_v},{http_v}=pcall(game.GetService,game,{enc_call('HttpService')}) "
             f"if {http_ok_v} and {http_v} then "
-            f"local {g_ok_v},{g_v}=pcall(function() return {http_v}:GenerateGUID(false) end) if {g_ok_v} and (type({g_v})~='string' or #{g_v}<10) then {kill_v}() end "
-            f"local {j_ok_v},{j_v}=pcall(function() return {http_v}:JSONDecode({http_v}:JSONEncode({{a=1}})) end) if {j_ok_v} and ({j_v}==nil or {j_v}.a~=1) then {kill_v}() end "
+            f"local {g_ok_v},{g_v}=pcall(function() return {http_v}:GenerateGUID(false) end) if {g_ok_v} and (type({g_v})~='string' or #{g_v}<10) then {detect_var}=true {kill_v}() end "
+            f"local {j_ok_v},{j_v}=pcall(function() return {http_v}:JSONDecode({http_v}:JSONEncode({{a=1}})) end) if {j_ok_v} and ({j_v}==nil or {j_v}.a~=1) then {detect_var}=true {kill_v}() end "
             f"end end "
         )
         parts.append(
             f"do local {ok1_v},{p_v}=pcall(Instance.new,{enc_call('Part')}) "
-            f"if not {ok1_v} or typeof({p_v})~={enc_call('Instance')} or {p_v}.ClassName~={enc_call('Part')} then {kill_v}() end "
+            f"if not {ok1_v} or typeof({p_v})~={enc_call('Instance')} or {p_v}.ClassName~={enc_call('Part')} then {detect_var}=true {kill_v}() end "
             f"{p_v}.Shape=Enum.PartType.Cylinder {p_v}.Position=Vector3.new(10,20,30) {p_v}.Size=Vector3.new(2,4,6) "
-            f"if {p_v}.Shape~=Enum.PartType.Cylinder or {p_v}.Position.X~=10 or {p_v}.Size.Y~=4 then {kill_v}() end "
+            f"if {p_v}.Shape~=Enum.PartType.Cylinder or {p_v}.Position.X~=10 or {p_v}.Size.Y~=4 then {detect_var}=true {kill_v}() end "
             f"{p_v}:Destroy() end "
         )
         parts.append(
-            f"if (type(Vector3.new())~='userdata' and type(Vector3.new())~='vector') or typeof(Vector3.new())~='Vector3' then {kill_v}() end "
-            f"if type(CFrame.new())~='userdata' or typeof(CFrame.new())~='CFrame' then {kill_v}() end "
-            f"if type(Color3.new())~='userdata' or typeof(Color3.new())~='Color3' then {kill_v}() end "
-            f"if type(UDim2.new())~='userdata' or typeof(UDim2.new())~='UDim2' then {kill_v}() end "
-            f"do local {v1_v}=Vector3.new(1,2,3) local {v2_v}=Vector3.new(1.00001,2.00001,3.00001) if not {v1_v}:FuzzyEq({v2_v},0.001) or {v1_v}:FuzzyEq(Vector3.new(4,5,6),0.001) then {kill_v}() end end "
-            f"do local {cf_inv_v}=CFrame.new(10,20,30) local {inv_v}={cf_inv_v}:Inverse() local {id_v}={cf_inv_v}*{inv_v} if math.abs({id_v}.Position.X)>0.001 or math.abs({id_v}.Position.Y)>0.001 or math.abs({id_v}.Position.Z)>0.001 then {kill_v}() end end "
-            f"do local {u_v}=UDim2.fromOffset(10,5) if {u_v}.X.Offset~=10 or {u_v}.Y.Offset~=5 then {kill_v}() end end "
-            f"if Enum.PartType.Cylinder.Name~='Cylinder' or Enum.PartType.Cylinder.Value~=2 or tostring(Enum.PartType.Cylinder.EnumType)~='PartType' then {kill_v}() end "
+            f"if (type(Vector3.new())~='userdata' and type(Vector3.new())~='vector') or typeof(Vector3.new())~='Vector3' then {detect_var}=true {kill_v}() end "
+            f"if type(CFrame.new())~='userdata' or typeof(CFrame.new())~='CFrame' then {detect_var}=true {kill_v}() end "
+            f"if type(Color3.new())~='userdata' or typeof(Color3.new())~='Color3' then {detect_var}=true {kill_v}() end "
+            f"if type(UDim2.new())~='userdata' or typeof(UDim2.new())~='UDim2' then {detect_var}=true {kill_v}() end "
+            f"do local {v1_v}=Vector3.new(1,2,3) local {v2_v}=Vector3.new(1.00001,2.00001,3.00001) if not {v1_v}:FuzzyEq({v2_v},0.001) or {v1_v}:FuzzyEq(Vector3.new(4,5,6),0.001) then {detect_var}=true {kill_v}() end end "
+            f"do local {cf_inv_v}=CFrame.new(10,20,30) local {inv_v}={cf_inv_v}:Inverse() local {id_v}={cf_inv_v}*{inv_v} if math.abs({id_v}.Position.X)>0.001 or math.abs({id_v}.Position.Y)>0.001 or math.abs({id_v}.Position.Z)>0.001 then {detect_var}=true {kill_v}() end end "
+            f"do local {u_v}=UDim2.fromOffset(10,5) if {u_v}.X.Offset~=10 or {u_v}.Y.Offset~=5 then {detect_var}=true {kill_v}() end end "
+            f"if Enum.PartType.Cylinder.Name~='Cylinder' or Enum.PartType.Cylinder.Value~=2 or tostring(Enum.PartType.Cylinder.EnumType)~='PartType' then {detect_var}=true {kill_v}() end "
         )
         parts.append(
-            f"do local {th_v}=task.spawn(function() end) task.cancel({th_v}) if type({th_v})~='thread' or typeof({th_v})~='thread' then {kill_v}() end end "
+            f"do local {th_v}=task.spawn(function() end) task.cancel({th_v}) if type({th_v})~='thread' or typeof({th_v})~='thread' then {detect_var}=true {kill_v}() end end "
         )
         bad_globals_list = [
             "__LUNE__", "__LUTE__", "wally", "rojo",
@@ -2274,17 +2325,17 @@ def build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=None, target="
 
         parts.append(
             f"do local {pkg_v}=package if type({pkg_v})=='table' then "
-            f"if rawget({pkg_v},{enc_call('lune')}) or rawget({pkg_v},{enc_call('lute')}) or rawget({pkg_v},{enc_call('wally')}) or rawget({pkg_v},{enc_call('rojo')}) then {kill_v}() end "
+            f"if rawget({pkg_v},{enc_call('lune')}) or rawget({pkg_v},{enc_call('lute')}) or rawget({pkg_v},{enc_call('wally')}) or rawget({pkg_v},{enc_call('rojo')}) then {detect_var}=true {kill_v}() end "
             f"end end "
             f"do local {ev_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
             f"local {bad_globals_v}={bad_globals_expr} "
-            f"for _,{bg_v} in ipairs({bad_globals_v}) do if rawget({ev_v},{bg_v})~=nil then {kill_v}() end end "
+            f"for _,{bg_v} in ipairs({bad_globals_v}) do if rawget({ev_v},{bg_v})~=nil then {detect_var}=true {kill_v}() end end "
             f"end "
             f"do local {req_v}=require if type({req_v})=='function' then "
             f"local {bad_mods_v}={bad_mods_expr} "
             f"for _,{bm_v} in ipairs({bad_mods_v}) do local {ok_v},{res_v}=pcall({req_v},{bm_v}) if {ok_v} and {res_v}~=nil then {sus_v}={sus_v}+1 end end "
             f"end end "
-            f"if {sus_v}>0 then {kill_v}() end "
+            f"if {sus_v}>0 then {detect_var}=true {kill_v}() end "
         )
 
     head, tail = parts[:3], parts[3:]
