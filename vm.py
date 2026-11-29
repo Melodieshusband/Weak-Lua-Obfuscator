@@ -2034,6 +2034,8 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
     p_x = N(); p_val = N(); p_r = N()
     p_pc = N(); p_rd = N(); p_op2 = N(); p_a2 = N(); p_b2 = N(); p_c2 = N()
     p_fnv = N(); p_nargs2 = N(); p_nret = N(); p_callargs = N(); p_ncallargs = N(); p_jj = N(); p_kk = N(); p_res = N()
+    idchk_v = N(); p_idfn = N(); p_idok1 = N(); p_idsrc = N(); p_idok2 = N(); p_idups = N(); p_idok3 = N(); p_idisl = N(); p_idok4 = N(); p_idisf = N()
+    detect_taint = f"{detect_var}=true " if detect_var else ""
     p_objv = N(); p_mkey = N(); p_rawc = N(); p_multi = N(); p_mfn = N()
     p_cp = N(); p_childubox = N(); p_ud = N(); p_itf = N(); p_stt = N(); p_ctl = N()
     p_rbb = N(); p_getreg = N(); p_setreg = N(); p_boxreg = N(); p_proto = N()
@@ -2473,6 +2475,34 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         f"end "
         f"return {{is_vararg={p_isvararg},params={p_params},updescs={p_updescs},protos={p_protos},consts={p_consts},ins={p_ins},trapidx={p_trapidx}}},{p_i} end "
         f"local {env_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
+        f"local function {idchk_v}({p_idfn}) "
+        f"if type({p_idfn})~='function' then return false end "
+        f"if debug and debug.info then "
+        f"local {p_idok1},{p_idsrc}=pcall(debug.info,{p_idfn},'s') "
+        f"if {p_idok1} and {p_idsrc}=='[C]' then "
+        f"if debug.getupvalues then "
+        f"local {p_idok2},{p_idups}=pcall(debug.getupvalues,{p_idfn}) "
+        f"if {p_idok2} and type({p_idups})=='table' and next({p_idups})~=nil then return true end "
+        f"end "
+        f"if islclosure then "
+        f"local {p_idok3},{p_idisl}=pcall(islclosure,{p_idfn}) "
+        f"if {p_idok3} and {p_idisl} then return true end "
+        f"end "
+        f"if is_synapse_function then "
+        f"local {p_idok4},{p_idisf}=pcall(is_synapse_function,{p_idfn}) "
+        f"if {p_idok4} and {p_idisf} then return true end "
+        f"end "
+        f"end "
+        f"elseif debug and debug.getinfo then "
+        f"local {p_idok1},{p_idsrc}=pcall(debug.getinfo,{p_idfn},'S') "
+        f"if {p_idok1} and type({p_idsrc})=='table' and ({p_idsrc}.short_src=='[C]' or {p_idsrc}.what=='C') then "
+        f"if debug.getupvalues then "
+        f"local {p_idok2},{p_idups}=pcall(debug.getupvalues,{p_idfn}) "
+        f"if {p_idok2} and type({p_idups})=='table' and next({p_idups})~=nil then return true end "
+        f"end "
+        f"end "
+        f"end "
+        f"return false end "
 
         f"local function {exec_v}({p_proto},{ubox_v},...) "
         f"local {p_vr}={{}} "
@@ -2597,6 +2627,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         f"{p_ncallargs}={p_kk}-1 "
         f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}={p_nargs2} end "
         f"if type({p_fnv})=='function' then "
+        f"if {idchk_v}({p_fnv}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
         f"local {p_res}={pack_v}({p_fnv}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
         f"if {p_nret}==255 then "
         f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
@@ -2616,6 +2647,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         f"{p_ncallargs}={p_kk}-1 "
         f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}+1]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}=1+{p_nargs2} end "
         f"if type({p_mfn})=='function' then "
+        f"if {idchk_v}({p_mfn}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
         f"local {p_res}={pack_v}({p_mfn}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
         f"if {p_multi} then "
         f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
@@ -2717,6 +2749,8 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
     p_x = N(); p_val = N(); p_r = N()
     p_pc = N(); p_rd = N(); p_op2 = N(); p_a2 = N(); p_b2 = N(); p_c2 = N()
     p_fnv = N(); p_nargs2 = N(); p_nret = N(); p_callargs = N(); p_ncallargs = N(); p_jj = N(); p_kk = N(); p_res = N()
+    idchk_v = N(); p_idfn = N(); p_idok1 = N(); p_idsrc = N(); p_idok2 = N(); p_idups = N(); p_idok3 = N(); p_idisl = N(); p_idok4 = N(); p_idisf = N()
+    detect_taint = f"{detect_var}=true " if detect_var else ""
     p_objv = N(); p_mkey = N(); p_rawc = N(); p_multi = N(); p_mfn = N()
     p_cp = N(); p_childubox = N(); p_ud = N(); p_itf = N(); p_stt = N(); p_ctl = N()
     p_rbb = N(); p_getreg = N(); p_setreg = N(); p_boxreg = N(); p_proto = N()
@@ -3004,6 +3038,34 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"end "
         f"return {{is_vararg={p_isvararg},params={p_params},updescs={p_updescs},protos={p_protos},consts={p_consts},ins={p_ins}}},{p_i} end "
         f"local {env_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
+        f"local function {idchk_v}({p_idfn}) "
+        f"if type({p_idfn})~='function' then return false end "
+        f"if debug and debug.info then "
+        f"local {p_idok1},{p_idsrc}=pcall(debug.info,{p_idfn},'s') "
+        f"if {p_idok1} and {p_idsrc}=='[C]' then "
+        f"if debug.getupvalues then "
+        f"local {p_idok2},{p_idups}=pcall(debug.getupvalues,{p_idfn}) "
+        f"if {p_idok2} and type({p_idups})=='table' and next({p_idups})~=nil then return true end "
+        f"end "
+        f"if islclosure then "
+        f"local {p_idok3},{p_idisl}=pcall(islclosure,{p_idfn}) "
+        f"if {p_idok3} and {p_idisl} then return true end "
+        f"end "
+        f"if is_synapse_function then "
+        f"local {p_idok4},{p_idisf}=pcall(is_synapse_function,{p_idfn}) "
+        f"if {p_idok4} and {p_idisf} then return true end "
+        f"end "
+        f"end "
+        f"elseif debug and debug.getinfo then "
+        f"local {p_idok1},{p_idsrc}=pcall(debug.getinfo,{p_idfn},'S') "
+        f"if {p_idok1} and type({p_idsrc})=='table' and ({p_idsrc}.short_src=='[C]' or {p_idsrc}.what=='C') then "
+        f"if debug.getupvalues then "
+        f"local {p_idok2},{p_idups}=pcall(debug.getupvalues,{p_idfn}) "
+        f"if {p_idok2} and type({p_idups})=='table' and next({p_idups})~=nil then return true end "
+        f"end "
+        f"end "
+        f"end "
+        f"return false end "
 
         f"local function {exec_v}({p_proto},{ubox_v},...) "
         f"local {p_vr}={{}} "
@@ -3103,6 +3165,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"{p_ncallargs}={p_kk}-1 "
         f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}={p_nargs2} end "
         f"if type({p_fnv})=='function' then "
+        f"if {idchk_v}({p_fnv}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
         f"local {p_res}={pack_v}({p_fnv}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
         f"if {p_nret}==255 then "
         f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
@@ -3122,6 +3185,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"{p_ncallargs}={p_kk}-1 "
         f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}+1]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}=1+{p_nargs2} end "
         f"if type({p_mfn})=='function' then "
+        f"if {idchk_v}({p_mfn}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
         f"local {p_res}={pack_v}({p_mfn}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
         f"if {p_multi} then "
         f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
@@ -3223,6 +3287,8 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
     p_x = N(); p_val = N(); p_r = N()
     p_pc = N(); p_rd = N(); p_op2 = N(); p_a2 = N(); p_b2 = N(); p_c2 = N()
     p_fnv = N(); p_nargs2 = N(); p_nret = N(); p_callargs = N(); p_ncallargs = N(); p_jj = N(); p_kk = N(); p_res = N()
+    idchk_v = N(); p_idfn = N(); p_idok1 = N(); p_idsrc = N(); p_idok2 = N(); p_idups = N(); p_idok3 = N(); p_idisl = N(); p_idok4 = N(); p_idisf = N()
+    detect_taint = f"{detect_var}=true " if detect_var else ""
     p_objv = N(); p_mkey = N(); p_rawc = N(); p_multi = N(); p_mfn = N()
     p_cp = N(); p_childubox = N(); p_ud = N(); p_itf = N(); p_stt = N(); p_ctl = N()
     p_rbb = N(); p_getreg = N(); p_setreg = N(); p_boxreg = N(); p_proto = N()
@@ -3422,6 +3488,34 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"end "
         f"return {{is_vararg={p_isvararg},params={p_params},updescs={p_updescs},protos={p_protos},consts={p_consts},ins={p_ins}}},{p_i} end "
         f"local {env_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
+        f"local function {idchk_v}({p_idfn}) "
+        f"if type({p_idfn})~='function' then return false end "
+        f"if debug and debug.info then "
+        f"local {p_idok1},{p_idsrc}=pcall(debug.info,{p_idfn},'s') "
+        f"if {p_idok1} and {p_idsrc}=='[C]' then "
+        f"if debug.getupvalues then "
+        f"local {p_idok2},{p_idups}=pcall(debug.getupvalues,{p_idfn}) "
+        f"if {p_idok2} and type({p_idups})=='table' and next({p_idups})~=nil then return true end "
+        f"end "
+        f"if islclosure then "
+        f"local {p_idok3},{p_idisl}=pcall(islclosure,{p_idfn}) "
+        f"if {p_idok3} and {p_idisl} then return true end "
+        f"end "
+        f"if is_synapse_function then "
+        f"local {p_idok4},{p_idisf}=pcall(is_synapse_function,{p_idfn}) "
+        f"if {p_idok4} and {p_idisf} then return true end "
+        f"end "
+        f"end "
+        f"elseif debug and debug.getinfo then "
+        f"local {p_idok1},{p_idsrc}=pcall(debug.getinfo,{p_idfn},'S') "
+        f"if {p_idok1} and type({p_idsrc})=='table' and ({p_idsrc}.short_src=='[C]' or {p_idsrc}.what=='C') then "
+        f"if debug.getupvalues then "
+        f"local {p_idok2},{p_idups}=pcall(debug.getupvalues,{p_idfn}) "
+        f"if {p_idok2} and type({p_idups})=='table' and next({p_idups})~=nil then return true end "
+        f"end "
+        f"end "
+        f"end "
+        f"return false end "
 
         f"local function {exec_v}({p_proto},{ubox_v},...) "
         f"local {p_vr}={{}} "
@@ -3521,6 +3615,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"{p_ncallargs}={p_kk}-1 "
         f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}={p_nargs2} end "
         f"if type({p_fnv})=='function' then "
+        f"if {idchk_v}({p_fnv}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
         f"local {p_res}={pack_v}({p_fnv}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
         f"if {p_nret}==255 then "
         f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
@@ -3540,6 +3635,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"{p_ncallargs}={p_kk}-1 "
         f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}+1]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}=1+{p_nargs2} end "
         f"if type({p_mfn})=='function' then "
+        f"if {idchk_v}({p_mfn}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
         f"local {p_res}={pack_v}({p_mfn}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
         f"if {p_multi} then "
         f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
