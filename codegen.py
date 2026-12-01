@@ -184,7 +184,7 @@ def build_sha256_hmac_runtime(target="luau"):
     key_v = gen_name(); hmsg_v = gen_name(); kb_v = gen_name(); hi2_v = gen_name()
     ip_v = gen_name(); op_v = gen_name(); inner_v = gen_name(); outer_v = gen_name(); cat_v = gen_name()
     header_defs += (
-        f"local function {hmac_fn}({key_v},{hmsg_v}) "
+        f"function {hmac_fn}({key_v},{hmsg_v}) "
         f"local {kb_v}={{}} "
         f"for {hi2_v}=1,64 do {kb_v}[{hi2_v}]={key_v}[{hi2_v}] or 0 end "
         f"local {ip_v}={{}} local {op_v}={{}} "
@@ -200,7 +200,7 @@ def build_sha256_hmac_runtime(target="luau"):
         f"end "
     )
 
-    return header_defs, hmac_fn
+    return f"local {hmac_fn} do " + header_defs + " end ", hmac_fn
 
 
 def build_inflate_runtime(target="luau"):
@@ -286,7 +286,6 @@ def build_inflate_runtime(target="luau"):
         f"{n['first1']}={lshift}({n['first1']},1) {n['code1']}={lshift}({n['code1']},1) "
         f"end "
         f"error('',0) end "
-        f"local {n['lenbase']} local {n['lenextra']} local {n['distbase']} local {n['distextra']} local {n['clenorder']} "
         f"local function {n['splitv']}({n['pblob']},{n['ssep']}) "
         f"local {n['sres']}={{}} local {n['spos']}=1 "
         f"while true do "
@@ -294,7 +293,7 @@ def build_inflate_runtime(target="luau"):
         f"if not {n['sidx']} then {n['sres']}[#{n['sres']}+1]=string.sub({n['pblob']},{n['spos']}) break end "
         f"{n['sres']}[#{n['sres']}+1]=string.sub({n['pblob']},{n['spos']},{n['sidx']}-1) {n['spos']}={n['sidx']}+1 "
         f"end return {n['sres']} end "
-        f"local function {n['parsetables']}({n['pblob']}) "
+        f"function {n['parsetables']}({n['pblob']}) "
         f"local {n['psegs']}={n['splitv']}({n['pblob']},';') "
         f"local {n['pout']}={{}} "
         f"for {n['pi']}=1,#{n['psegs']},1 do "
@@ -357,7 +356,7 @@ def build_inflate_runtime(target="luau"):
         f"local {n['dist2']}={{}} for {n['i7']}=1,30,1 do {n['dist2']}[{n['i7']}]=5 end "
         f"return {n['construct']}({n['litlen2']},288),{n['construct']}({n['dist2']},30) end "
         f"local {n['fixedlit']},{n['fixeddist']}={n['buildfixed']}() "
-        f"local function {n['inflatemain']}({n['data2']}) "
+        f"function {n['inflatemain']}({n['data2']}) "
         f"local {n['r1']}={{d={n['data2']},p=1,b=0,n=0}} "
         f"local {n['out3']}={{}} "
         f"while true do "
@@ -378,7 +377,11 @@ def build_inflate_runtime(target="luau"):
         "clenorder": n['clenorder'],
         "parsetables": n['parsetables'],
     }
-    return header_defs + src, n['inflatemain'], table_info
+    fwd = (
+        f"local {n['lenbase']},{n['lenextra']},{n['distbase']},{n['distextra']},{n['clenorder']} "
+        f"local {n['parsetables']} local {n['inflatemain']} "
+    )
+    return fwd + "do " + header_defs + src + " end ", n['inflatemain'], table_info
 
 def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var, target="luau", no_hmac=False, detect_var=None):
     inflate_src, inflate_fn_v, inflate_tables = build_inflate_runtime(target=target)
