@@ -2710,7 +2710,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         f"end "
 
         f"local {fn_v} "
-        f"do local {i_v},{j_v}={ldp_v}({data_v},{p_bodystart}) {fn_v}=function(...) return {exec_v}({i_v},{{}},...) end end "
+        f"do local {i_v},{j_v}={ldp_v}({data_v},{p_bodystart}) {data_v}=nil {fn_v}=function(...) return {exec_v}({i_v},{{}},...) end end "
         f"return {fn_v}(...) "
     )
     return lua
@@ -3248,7 +3248,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"end "
 
         f"local {fn_v} "
-        f"do local {i_v},{j_v}={ldp_v}({data_v},{p_bodystart}) {fn_v}=function(...) return {exec_v}({i_v},{{}},...) end end "
+        f"do local {i_v},{j_v}={ldp_v}({data_v},{p_bodystart}) {data_v}=nil {fn_v}=function(...) return {exec_v}({i_v},{{}},...) end end "
         f"return {fn_v}(...) "
     )
     return lua
@@ -3698,7 +3698,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"end "
 
         f"local {fn_v} "
-        f"do local {i_v},{j_v}={ldp_v}({data_v},1) {fn_v}=function(...) return {exec_v}({i_v},{{}},...) end end "
+        f"do local {i_v},{j_v}={ldp_v}({data_v},1) {data_v}=nil {fn_v}=function(...) return {exec_v}({i_v},{{}},...) end end "
         f"return {fn_v}(...) "
     )
     return lua

@@ -89,6 +89,9 @@ def derive_nonce(call_id, key, nonce_base, const=CHACHA_CONST, rot=DEFAULT_ROT):
     words = chacha_block(key, call_id & MASK32, (nonce_base, 0xC2B2AE35, 0x9E3779B9), const, rot)
     return words[0] & MASK32, words[1] & MASK32
 
+def salted_id(call_id, s0, s2, s3):
+    return (call_id + s0 * 1000003 + s2 * 7919 + s3 * 104729) & MASK32
+
 def base91_encode(data, alphabet):
     b = 0
     nbits = 0
@@ -161,7 +164,7 @@ def unpack_payload(payload):
         return deflate_decompress(body)
     return body
 
-def encode_string(text, call_id, seeds, allow_compress=True):
+def encode_string(text, call_id, seeds, allow_compress=True, salt=None):
     key = seeds["KEY"]
     const = seeds.get("CC", CHACHA_CONST)
     rot = seeds.get("ROT", DEFAULT_ROT)
@@ -169,12 +172,13 @@ def encode_string(text, call_id, seeds, allow_compress=True):
     if len(alphabet) != 91:
         return None
     payload = pack_payload(text.encode("utf-8"), allow_compress=allow_compress)
-    nonce_lo, nonce_hi = derive_nonce(call_id, key, seeds["NONCE_BASE"], const, rot)
+    eff_id = salted_id(call_id, *salt) if salt else call_id
+    nonce_lo, nonce_hi = derive_nonce(eff_id, key, seeds["NONCE_BASE"], const, rot)
     ks = keystream(key, nonce_lo, nonce_hi, len(payload), const, rot)
     encrypted = bytes(b ^ k for b, k in zip(payload, ks))
     return base91_encode(encrypted, alphabet)
 
-def decode_string(encoded, call_id, seeds):
+def decode_string(encoded, call_id, seeds, salt=None):
     key = seeds["KEY"]
     const = seeds.get("CC", CHACHA_CONST)
     rot = seeds.get("ROT", DEFAULT_ROT)
@@ -183,7 +187,8 @@ def decode_string(encoded, call_id, seeds):
     encrypted = base91_decode(encoded, ra)
     if encrypted is None:
         return None
-    nonce_lo, nonce_hi = derive_nonce(call_id, key, seeds["NONCE_BASE"], const, rot)
+    eff_id = salted_id(call_id, *salt) if salt else call_id
+    nonce_lo, nonce_hi = derive_nonce(eff_id, key, seeds["NONCE_BASE"], const, rot)
     ks = keystream(key, nonce_lo, nonce_hi, len(encrypted), const, rot)
     payload = bytes(b ^ k for b, k in zip(encrypted, ks))
     data = unpack_payload(payload)

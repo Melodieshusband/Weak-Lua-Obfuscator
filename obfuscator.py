@@ -57,30 +57,35 @@ class Obfuscator:
         self.call_counter += 1
         return self.call_counter
 
+    def gen_salt(self):
+        return (
+            self.rng.randint(100000, 2**31 - 1),
+            self.rng.randint(100000, 2**31 - 1),
+            self.rng.randint(100000, 2**31 - 1),
+        )
+
     def encode(self, text):
         call_id = self.next_call_id()
-        encoded = encode_string(text, call_id, self.seeds)
+        s0, s2, s3 = self.gen_salt()
+        encoded = encode_string(text, call_id, self.seeds, salt=(s0, s2, s3))
         if encoded is None:
             call_id = self.next_call_id()
-            encoded = encode_string(text, call_id, self.seeds)
-        return encoded, call_id
+            s0, s2, s3 = self.gen_salt()
+            encoded = encode_string(text, call_id, self.seeds, salt=(s0, s2, s3))
+        return encoded, call_id, s0, s2, s3
 
     def k_call(self, text, ret_type=1):
-        encoded, call_id = self.encode(text)
-        s0 = self.rng.randint(100000, 2**31 - 1)
-        s2 = self.rng.randint(100000, 2**31 - 1)
-        s3 = self.rng.randint(100000, 2**31 - 1)
+        encoded, call_id, s0, s2, s3 = self.encode(text)
         return f'{self.var_k}("{encoded}",{ret_type},{s0},{call_id},{call_id},{s2},{s3})'
 
     def k_call_uncompressed(self, text, ret_type=1):
         call_id = self.next_call_id()
-        encoded = encode_string(text, call_id, self.seeds, allow_compress=False)
+        s0, s2, s3 = self.gen_salt()
+        encoded = encode_string(text, call_id, self.seeds, allow_compress=False, salt=(s0, s2, s3))
         if encoded is None:
             call_id = self.next_call_id()
-            encoded = encode_string(text, call_id, self.seeds, allow_compress=False)
-        s0 = self.rng.randint(100000, 2**31 - 1)
-        s2 = self.rng.randint(100000, 2**31 - 1)
-        s3 = self.rng.randint(100000, 2**31 - 1)
+            s0, s2, s3 = self.gen_salt()
+            encoded = encode_string(text, call_id, self.seeds, allow_compress=False, salt=(s0, s2, s3))
         return f'{self.var_k}("{encoded}",{ret_type},{s0},{call_id},{call_id},{s2},{s3})'
 
     def build_chunk_loader(self, chunks, result_var):
@@ -96,11 +101,13 @@ class Obfuscator:
         encoded_chunks = []
         for chunk in chunks:
             cid = self.next_call_id()
-            enc = encode_string(chunk, cid, self.seeds)
+            csalt = self.gen_salt()
+            enc = encode_string(chunk, cid, self.seeds, salt=csalt)
             if enc is None:
                 cid = self.next_call_id()
-                enc = encode_string(chunk, cid, self.seeds)
-            encoded_chunks.append((enc, cid))
+                csalt = self.gen_salt()
+                enc = encode_string(chunk, cid, self.seeds, salt=csalt)
+            encoded_chunks.append((enc, cid, csalt))
 
         lines = []
         canary = rng.randint(1000000, 9999999)
@@ -116,11 +123,9 @@ class Obfuscator:
         lines.append(f"if {c_bad}~=nil then error('',0) end ")
         lines.append(f"local {buf_var}='' ")
 
-        for enc, cid in encoded_chunks:
+        for enc, cid, csalt in encoded_chunks:
             dv  = gen_name()
-            s0  = rng.randint(100000, 2**31 - 1)
-            s2  = rng.randint(100000, 2**31 - 1)
-            s3  = rng.randint(100000, 2**31 - 1)
+            s0, s2, s3 = csalt
             lines.append(
                 f"do "
                 f"local {dv}={self.var_k}(\"{enc}\",1,{s0},{cid},{cid},{s2},{s3}) "
@@ -406,10 +411,7 @@ class Obfuscator:
             )
             rt2_expr = rt2_v
 
-        err_enc, err_cid = self.encode("Script protection fault")
-        s0e = rng.randint(100000, 2**31 - 1)
-        s2e = rng.randint(100000, 2**31 - 1)
-        s3e = rng.randint(100000, 2**31 - 1)
+        err_enc, err_cid, s0e, s2e, s3e = self.encode("Script protection fault")
         k = self.var_k
 
         res_var = gen_name()

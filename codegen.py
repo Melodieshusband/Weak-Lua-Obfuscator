@@ -1112,10 +1112,9 @@ def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var
         f"{mac_words_table_decl}"
         f"{mac_bytes_build}"
         f"{mac_verify_code}"
-        f"local {CC_v}={{}} "
-        f"{var_k}=function({par_ka_a},{par_ka_b1},{par_ka_b2},{par_ka_b3},{par_ka_b4},{par_ka_d1},{par_ka_d2}) local {ck_v}={par_ka_b3}*{seeds['MK']}+{par_ka_b1} if {CC_v}[{ck_v}]~=nil then return {CC_v}[{ck_v}] end "
+        f"{var_k}=function({par_ka_a},{par_ka_b1},{par_ka_b2},{par_ka_b3},{par_ka_b4},{par_ka_d1},{par_ka_d2}) "
         f"local {dd_v}={g3}({par_ka_a}) if not {dd_v} then return nil end "
-        f"local {nwords_v}={blk_v}({par_ka_b3}%4294967296,{nb_v},3266489909,2654435769) "
+        f"local {nwords_v}={blk_v}(({par_ka_b3}+{par_ka_b2}*1000003+{par_ka_d1}*7919+{par_ka_d2}*104729)%4294967296,{nb_v},3266489909,2654435769) "
         f"local {nlo_v}={nwords_v}[1] local {nhi_v}={nwords_v}[2] "
         f"local {ksh_v}={ks_v}({nlo_v},{nhi_v},#{dd_v}) "
         f"local {ig3_v}={{}} for {iw_v}=1,#{dd_v},1 do {ig3_v}[{iw_v}]={xorb_v}({dd_v}[{iw_v}],{ksh_v}[{iw_v}])%256 end "
@@ -1123,7 +1122,7 @@ def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var
         f"local {body_v}={{}} for {bi_v}=2,#{ig3_v},1 do {body_v}[{bi_v}-1]={ig3_v}[{bi_v}] end "
         f"local {decv_v} if {flag_v}==1 then {decv_v}={inflate_fn_v}({body_v}) else {decv_v}={body_v} end "
         f"local {chars_v}={{}} for {ci2_v}=1,#{decv_v},1 do {chars_v}[{ci2_v}]={sc}({decv_v}[{ci2_v}]) end "
-        f"local {valv_v}=table.concat({chars_v}) local {result_v} if {par_ka_b1}==1 then {result_v}={valv_v} elseif {par_ka_b1}==2 then local {nv_v}=tonumber({valv_v}) {result_v}={nv_v}==nil and 0 or {nv_v} elseif {par_ka_b1}==3 then {result_v}={valv_v}=='1' end {CC_v}[{ck_v}]={result_v} return {result_v} end "
+        f"local {valv_v}=table.concat({chars_v}) local {result_v} if {par_ka_b1}==1 then {result_v}={valv_v} elseif {par_ka_b1}==2 then local {nv_v}=tonumber({valv_v}) {result_v}={nv_v}==nil and 0 or {nv_v} elseif {par_ka_b1}==3 then {result_v}={valv_v}=='1' end return {result_v} end "
     ), {"ks": ks_v, "xorb": xorb_v, "nb": nb_v, "sc": sc, "blk": blk_v, "inflate_tables": inflate_tables, "g3": g3, "key": key_v, "hmac256": hmac_fn_v, "mac_verify": mac_verify_v}
 
 def build_luajit_polyfill():
@@ -1460,10 +1459,7 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
     ]
 
     def enc_call(name):
-        enc, cid = encode_fn(name)
-        s0 = rng.randint(100000, 2**31 - 1)
-        s2 = rng.randint(100000, 2**31 - 1)
-        s3 = rng.randint(100000, 2**31 - 1)
+        enc, cid, s0, s2, s3 = encode_fn(name)
         return f'{var_k}("{enc}",1,{s0},{cid},{cid},{s2},{s3})'
 
     dc = " ".join(
@@ -1960,10 +1956,7 @@ def build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=None, target="
         return ""
 
     def enc_call(text):
-        enc, cid = encode_fn(text)
-        s0 = rng.randint(100000, 2**31 - 1)
-        s2 = rng.randint(100000, 2**31 - 1)
-        s3 = rng.randint(100000, 2**31 - 1)
+        enc, cid, s0, s2, s3 = encode_fn(text)
         return f'{var_k}("{enc}",1,{s0},{cid},{cid},{s2},{s3})'
 
     melodie_messages = [

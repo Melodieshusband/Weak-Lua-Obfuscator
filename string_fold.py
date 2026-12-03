@@ -105,10 +105,7 @@ def fold_strings(source, encode_fn, var_k, rng):
     prev = 0
     for start, end, value in strings:
         result.append(source[prev:start])
-        enc, cid = encode_fn(value)
-        s0 = rng.randint(100000, 2**31 - 1)
-        s2 = rng.randint(100000, 2**31 - 1)
-        s3 = rng.randint(100000, 2**31 - 1)
+        enc, cid, s0, s2, s3 = encode_fn(value)
         result.append(f'{var_k}("{enc}",1,{s0},{cid},{cid},{s2},{s3})')
         prev = end
     result.append(source[prev:])
