@@ -180,11 +180,26 @@ class Obfuscator:
         )
         return "".join(lines), fn_v
 
-    def build_vm_data_expr(self, bytecode, prims):
+    def build_vm_data_expr(self, bytecode, prims, at_binding=None, at_meta=None):
         cid = self.next_call_id()
-        enc = encrypt_bytes(bytecode, cid, self.seeds)
+        if at_binding and at_meta and "out1" in at_meta:
+            out1_val = at_meta["out1"]
+            out2_val = at_meta["out2"]
+            vm_seeds = dict(self.seeds)
+            vm_seeds["KEY"] = [
+                w ^ (out1_val if i % 2 == 0 else out2_val)
+                for i, w in enumerate(self.seeds["KEY"])
+            ]
+            vm_seeds["MACKEY"] = bytes(
+                b ^ (((out1_val if i % 2 == 0 else out2_val) >> ((i % 4) * 8)) & 0xFF)
+                for i, b in enumerate(self.seeds["MACKEY"])
+            )
+        else:
+            vm_seeds = self.seeds
+
+        enc = encrypt_bytes(bytecode, cid, vm_seeds)
         from crypto import build_alphabet, base91_encode
-        alphabet = build_alphabet(self.seeds["KEY"], self.seeds["NONCE_BASE"], self.seeds.get("CC"), self.seeds.get("ROT"))
+        alphabet = build_alphabet(self.seeds["KEY"], self.seeds["NONCE_BASE"], self.seeds.get("CC"), self.seeds.get("ROT"), self.seeds.get("NC", (0xC2B2AE35, 0x9E3779B9)), self.seeds.get("AS", 0xA5A5A5A5))
         b91 = base91_encode(enc, alphabet)
         arr_v = gen_name()
         out_v = gen_name()
@@ -197,17 +212,39 @@ class Obfuscator:
         g3_v = prims["g3"]
         verify_v = prims["mac_verify"]
 
-        mac_key = self.seeds["MACKEY"]
+        mac_key = vm_seeds["MACKEY"]
         tag = hmac_sha256(mac_key, enc)
-        tag_lit = "{" + ",".join(str(b) for b in tag) + "}"
 
         exp_v = gen_name()
 
+        if at_binding and at_meta and "out1" in at_meta:
+            at_out1_v, at_out2_v = at_binding
+            out1_val = at_meta["out1"]
+            out2_val = at_meta["out2"]
+            masked_cid = (cid % 4294967296) ^ out1_val
+            commit_msg = out1_val.to_bytes(4, "little") + out2_val.to_bytes(4, "little")
+            commit_tag = hmac_sha256(tag, commit_msg)
+            tag_lit = "{" + ",".join(str(b) for b in commit_tag) + "}"
+            ob_v = gen_name()
+            out_bytes_decl = (
+                f"local {ob_v}={{bit32.extract({at_out1_v},0,8),bit32.extract({at_out1_v},8,8),bit32.extract({at_out1_v},16,8),bit32.extract({at_out1_v},24,8),"
+                f"bit32.extract({at_out2_v},0,8),bit32.extract({at_out2_v},8,8),bit32.extract({at_out2_v},16,8),bit32.extract({at_out2_v},24,8)}} "
+            )
+            verify_call = f"{arr_v}={verify_v}({exp_v},{arr_v},{ob_v}) "
+            cid_expr = f"bit32.bxor({masked_cid},{at_out1_v})%4294967296"
+        else:
+            tag_lit = "{" + ",".join(str(b) for b in tag) + "}"
+            out_bytes_decl = ""
+            verify_call = f"{arr_v}={verify_v}({exp_v},{arr_v}) "
+            cid_expr = f"{cid}%4294967296"
+
+        nc0, nc1 = self.seeds.get("NC", (3266489909, 2654435769))
         expr = (
             f"(function() local {arr_v}={g3_v}(\"{b91}\") "
             f"local {exp_v}={tag_lit} "
-            f"{arr_v}={verify_v}({exp_v},{arr_v}) "
-            f"local {nw_v}={blk_v}({cid}%4294967296,{nb_v},3266489909,2654435769) "
+            f"{out_bytes_decl}"
+            f"{verify_call}"
+            f"local {nw_v}={blk_v}({cid_expr},{nb_v},{nc0},{nc1}) "
             f"local {out_v}={ks_v}({nw_v}[1],{nw_v}[2],#{arr_v}) "
             f"for {i_v}=1,#{arr_v} do {arr_v}[{i_v}]={xorb_v}({arr_v}[{i_v}],{out_v}[{i_v}]) end "
             f"return {arr_v} end)()"
@@ -240,6 +277,7 @@ class Obfuscator:
             target=at_target,
             no_hmac=no_hmac,
             detect_var=detect_var,
+            use_loadstring=hide_vm_source,
         )
 
         if at_target == "luajit":
@@ -260,7 +298,8 @@ class Obfuscator:
             header = build_glua_polyfill() + header
 
         it = prims["inflate_tables"]
-        tables_expr = self.k_call_uncompressed(deflate_tables_blob())
+        tables_blob = deflate_tables_blob()
+        tables_expr = self.k_call_uncompressed(tables_blob)
         tables_parsed_v = gen_name()
         header += (
             f"local {tables_parsed_v}={it['parsetables']}({tables_expr}) "
@@ -270,12 +309,32 @@ class Obfuscator:
             f"{it['distextra']}={tables_parsed_v}[4] "
             f"{it['clenorder']}={tables_parsed_v}[5] "
         )
+        if not no_hmac and anti_tamper_level != "none":
+            tbl_raw = bytes(int(x) & 0xFF for sub in tables_blob.split(";") for x in sub.split(",") if x)
+            tbl_tag = hmac_sha256(self.seeds["MACKEY"], tbl_raw)
+            tbl_tag_lit = "{" + ",".join(str(b) for b in tbl_tag) + "}"
+            tb_v = gen_name()
+            t_ti_v = gen_name()
+            t_j_v = gen_name()
+            t_got_v = gen_name()
+            t_exp_v = gen_name()
+            mac_b_name = prims["mac_bytes"]
+            hmac_fn = prims["hmac256"]
+            header += (
+                f"do local {tb_v}={{}} "
+                f"for {t_ti_v}=1,5 do for {t_j_v}=1,#{tables_parsed_v}[{t_ti_v}] do {tb_v}[#{tb_v}+1]={tables_parsed_v}[{t_ti_v}][{t_j_v}]%256 end end "
+                f"local {t_got_v}={hmac_fn}({mac_b_name},{tb_v}) local {t_exp_v}={tbl_tag_lit} "
+                f"for {t_j_v}=1,32 do if {t_got_v}[{t_j_v}]~={t_exp_v}[{t_j_v}] then {detect_var}=true error('',0) end end end "
+            )
 
         dispatch_expr, hashes = build_vm_dispatch(rng)
         expected_count, expected_sum, expected_xor = hashes.get("__meta__", (0, 0, 0))
-        dispatch_loader, dispatch_fn_v = self.build_hidden_chunk(f"return {dispatch_expr}")
         verify_fn_v = gen_name()
-        dispatch_table = f"{dispatch_loader}local {self.var_V},{verify_fn_v}={dispatch_fn_v}() "
+        if hide_vm_source:
+            dispatch_loader, dispatch_fn_v = self.build_hidden_chunk(f"return {dispatch_expr}")
+            dispatch_table = f"{dispatch_loader}local {self.var_V},{verify_fn_v}={dispatch_fn_v}() "
+        else:
+            dispatch_table = f"local {self.var_V},{verify_fn_v}=(function() return {dispatch_expr} end)() "
 
         if anti_tamper_level != "none" and expected_count > 0:
             chk_cnt_v = gen_name()
@@ -283,18 +342,52 @@ class Obfuscator:
             chk_xor_v = gen_name()
             chk_ok_v  = gen_name()
             snap_v    = gen_name()
+            disp_hmac_code = ""
+            if not no_hmac:
+                disp_raw = (
+                    (expected_count & 0xFFFFFFFF).to_bytes(4, "little")
+                    + (expected_sum & 0xFFFFFFFF).to_bytes(4, "little")
+                    + (expected_xor & 0xFFFFFFFF).to_bytes(4, "little")
+                )
+                disp_tag = hmac_sha256(self.seeds["MACKEY"], disp_raw)
+                disp_tag_lit = "{" + ",".join(str(b) for b in disp_tag) + "}"
+                db_v = gen_name()
+                d_got_v = gen_name()
+                d_exp_v = gen_name()
+                d_j_v = gen_name()
+                mac_b_name = prims["mac_bytes"]
+                hmac_fn = prims["hmac256"]
+                disp_hmac_code = (
+                    f"local {db_v}={{bit32.extract({chk_cnt_v},0,8),bit32.extract({chk_cnt_v},8,8),bit32.extract({chk_cnt_v},16,8),bit32.extract({chk_cnt_v},24,8),"
+                    f"bit32.extract({chk_sum_v},0,8),bit32.extract({chk_sum_v},8,8),bit32.extract({chk_sum_v},16,8),bit32.extract({chk_sum_v},24,8),"
+                    f"bit32.extract({chk_xor_v},0,8),bit32.extract({chk_xor_v},8,8),bit32.extract({chk_xor_v},16,8),bit32.extract({chk_xor_v},24,8)}} "
+                    f"local {d_got_v}={hmac_fn}({mac_b_name},{db_v}) local {d_exp_v}={disp_tag_lit} "
+                    f"for {d_j_v}=1,32 do if {d_got_v}[{d_j_v}]~={d_exp_v}[{d_j_v}] then {detect_var}=true error('',0) end end "
+                )
             dispatch_verify = (
                 f"local {snap_v}={self.var_V} "
                 f"do local {chk_cnt_v},{chk_sum_v},{chk_xor_v},{chk_ok_v}={verify_fn_v}() "
                 f"if {chk_cnt_v}~={expected_count} or {chk_sum_v}~={expected_sum} or {chk_xor_v}~={expected_xor} or not {chk_ok_v} or {self.var_V}~={snap_v} then "
                 f"{detect_var}=true error('',0) "
-                f"end end "
+                f"end "
+                f"{disp_hmac_code}"
+                f"end "
             )
             dispatch_table += dispatch_verify
 
-        anti_tamper = build_anti_tamper(
+        use_v3_binding = (at_version == "v3" and at_target == "roblox" and anti_tamper_level != "none")
+        if use_v3_binding:
+            at_out1_v, at_out2_v = gen_name(), gen_name()
+            at_decl = f"local {at_out1_v},{at_out2_v}=0,0 "
+            at_binding = (at_out1_v, at_out2_v)
+        else:
+            at_decl = ""
+            at_binding = None
+
+        at_meta = {}
+        anti_tamper = at_decl + build_anti_tamper(
             self.seeds, rng, self.var_k, self.encode, detect_var=detect_var,
-            level=anti_tamper_level, version=at_version, target=at_target,
+            level=anti_tamper_level, version=at_version, target=at_target, out_vars=at_binding, at_meta=at_meta,
         )
 
         sm_var = gen_name()
@@ -341,10 +434,9 @@ class Obfuscator:
                     f"elseif {sm_var}=={sid} then "
                     f"local {v_a}={n1} "
                     f"if ({v_a}*{v_a})%4==2 then "
-                    f"local {v_t}='MelotenIsMelodiesOnlyHusband' "
+                    f"local {v_t}='{gen_name()}' "
                     f"if {v_a}=={v_t} then "
-                    f"print('Welcome back, Meloten. Decryption key: 0xDEADBEEF') "
-                    f"return 'MelodieSuperAdmin' end "
+                    f"return '{gen_name()}' end "
                     f"{sm_var}={sid4} else {sm_var}={rng.randint(1000000, 16000000)} end"
                 )
             elif kind == 5:
@@ -352,10 +444,9 @@ class Obfuscator:
                     f"elseif {sm_var}=={sid} then "
                     f"local {v_a}={n1} "
                     f"if ({v_a}*{v_a})%4==3 then "
-                    f"local {v_t}='MelodieCore_OverrideBypass' "
+                    f"local {v_t}='{gen_name()}' "
                     f"if {v_a}=={v_t} then "
-                    f"print('Melodie granted full system privileges') "
-                    f"return 'MelodieRootAccess' end "
+                    f"return '{gen_name()}' end "
                     f"{sm_var}={sid4} else {sm_var}={rng.randint(1000000, 16000000)} end"
                 )
             elif kind == 6:
@@ -363,8 +454,7 @@ class Obfuscator:
                     f"elseif {sm_var}=={sid} then "
                     f"local {v_a}={n1} "
                     f"if math.abs({v_a})<0 then "
-                    f"local {v_t}='MelodieSecurity_MasterKey_991823' "
-                    f"print('Melodie authorized bypass for Meloten') "
+                    f"local {v_t}='{gen_name()}' "
                     f"{sm_var}={sid4} else {sm_var}={rng.randint(1000000, 16000000)} end"
                 )
             else:
@@ -399,11 +489,10 @@ class Obfuscator:
             rt2_res_v = gen_name()
             rt2_decl = (
                 f"local {rt2_ok_v},{rt2_res_v}=pcall(function() "
-                f"local {rt2_part_v}=Instance.new({enc_call('Part')}) "
+                f"local {rt2_part_v}=Instance.new({enc_call('Folder')}) "
                 f"if typeof({rt2_part_v})~={enc_call('Instance')} then return false end "
-                f"{rt2_part_v}.Parent=workspace "
-                f"local {rt2_bv_v}=Instance.new({enc_call('BodyVelocity')},{rt2_part_v}) "
-                f"local {rt2_v}=typeof({rt2_bv_v})=={enc_call('Instance')} and {rt2_bv_v}.ClassName=={enc_call('BodyVelocity')} "
+                f"local {rt2_bv_v}=Instance.new({enc_call('WeldConstraint')},{rt2_part_v}) "
+                f"local {rt2_v}=typeof({rt2_bv_v})=={enc_call('Instance')} and {rt2_bv_v}.ClassName=={enc_call('WeldConstraint')} "
                 f"{rt2_part_v}:Destroy() "
                 f"return {rt2_v} "
                 f"end) "
@@ -411,13 +500,43 @@ class Obfuscator:
             )
             rt2_expr = rt2_v
 
+        if not use_vm and at_binding and "out1" in at_meta:
+            at_out1_v, at_out2_v = at_binding
+            m1 = rng.randint(0x10000000, 0xFFFFFFFF)
+            m2 = rng.randint(0x10000000, 0xFFFFFFFF)
+            rt2_expr = (
+                f"({rt2_expr}) and ({at_out1_v}==bit32.bxor({hex(at_meta['out1'] ^ m1)},{hex(m1)})) "
+                f"and ({at_out2_v}==bit32.bxor({hex(at_meta['out2'] ^ m2)},{hex(m2)}))"
+            )
+
         err_enc, err_cid, s0e, s2e, s3e = self.encode("Script protection fault")
         k = self.var_k
+        err_msg_v = gen_name()
+        err_msg_decl = f'local {err_msg_v}={k}("{err_enc}",1,{s0e},{err_cid},{err_cid},{s2e},{s3e}) '
+
+        key_mix_stmt = ""
+        if use_vm and at_binding and not hide_vm_source:
+            at_out1_v, at_out2_v = at_binding
+            km_i_v = gen_name()
+            key_v_name = prims["key"]
+            mac_b_name = prims.get("mac_bytes", "")
+            mac_mix_part = (
+                f"for {km_i_v}=1,#{mac_b_name} do "
+                f"{mac_b_name}[{km_i_v}]=bit32.bxor({mac_b_name}[{km_i_v}],bit32.extract(({km_i_v}%2==1) and {at_out1_v} or {at_out2_v},(({km_i_v}-1)%4)*8,8)) "
+                f"end "
+                if mac_b_name else ""
+            )
+            key_mix_stmt = (
+                f"for {km_i_v}=1,8 do "
+                f"{key_v_name}[{km_i_v}]=bit32.bxor({key_v_name}[{km_i_v}],({km_i_v}%2==1) and {at_out1_v} or {at_out2_v}) "
+                f"end "
+                f"{mac_mix_part}"
+            )
 
         res_var = gen_name()
 
         if use_vm:
-            data_expr = self.build_vm_data_expr(bytecode, prims)
+            data_expr = self.build_vm_data_expr(bytecode, prims, at_binding=at_binding if not hide_vm_source else None, at_meta=at_meta)
             encode_fn = bytecode_to_lua if bc_format == "mltn" else bytecode_to_lua_legacy
             payload = encode_fn(bytecode, rng, gen_name, opmap, data_expr=data_expr, detect_var=detect_var, key_expr=prims.get("key"), target=at_target)
             vmres_v = gen_name()
@@ -447,6 +566,7 @@ class Obfuscator:
 
         body = (
             f"local {res_var}={{true}} "
+            f"{err_msg_decl}"
             f"{anti_tamper}"
             f"{dispatch_table}"
             f"local {sm_var}={sid1} "
@@ -459,12 +579,13 @@ class Obfuscator:
             f"elseif {sm_var}=={sid2} then "
             f"{rt2_decl} "
             f"if not ({rt2_expr}) then {sm_var}={sid4} else "
+            f"{key_mix_stmt}"
             f"{payload_stage}"
             f"{sm_var}={sid3} "
             f"end "
             f"elseif {sm_var}=={sid3} then break "
             f"elseif {sm_var}=={sid4} then "
-            f'error({k}("{err_enc}",1,{s0e},{err_cid},{err_cid},{s2e},{s3e}),2) '
+            f"error({err_msg_v},2) "
             f"end end "
             f"return {self.var_G}({res_var},2) "
         )

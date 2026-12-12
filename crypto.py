@@ -69,15 +69,17 @@ def make_seeds():
         "CC": tuple(secrets.randbits(32) for _ in range(4)),
         "ROT": random_rot(rng),
         "MACKEY": secrets.token_bytes(32),
+        "NC": (secrets.randbits(32), secrets.randbits(32)),
+        "AS": secrets.randbits(32),
     }
 
 
 def hmac_sha256(key, data):
     return hmac.new(key, data, hashlib.sha256).digest()
 
-def build_alphabet(key, nonce_base, const=CHACHA_CONST, rot=DEFAULT_ROT):
+def build_alphabet(key, nonce_base, const=CHACHA_CONST, rot=DEFAULT_ROT, nc=(0xC2B2AE35, 0x9E3779B9), as_seed=0xA5A5A5A5):
     chars = [chr(i) for i in range(33, 127) if i not in (34, 39, 92)]
-    nonce_lo, nonce_hi = derive_nonce(0xA5A5A5A5, key, nonce_base, const, rot)
+    nonce_lo, nonce_hi = derive_nonce(as_seed, key, nonce_base, const, rot, nc)
     ks = keystream(key, nonce_lo, nonce_hi, len(chars) * 4, const, rot)
     for i in range(len(chars) - 1, 0, -1):
         v = int.from_bytes(ks[i * 4:i * 4 + 4], "little")
@@ -85,8 +87,8 @@ def build_alphabet(key, nonce_base, const=CHACHA_CONST, rot=DEFAULT_ROT):
         chars[i], chars[j] = chars[j], chars[i]
     return "".join(chars)
 
-def derive_nonce(call_id, key, nonce_base, const=CHACHA_CONST, rot=DEFAULT_ROT):
-    words = chacha_block(key, call_id & MASK32, (nonce_base, 0xC2B2AE35, 0x9E3779B9), const, rot)
+def derive_nonce(call_id, key, nonce_base, const=CHACHA_CONST, rot=DEFAULT_ROT, nc=(0xC2B2AE35, 0x9E3779B9)):
+    words = chacha_block(key, call_id & MASK32, (nonce_base, nc[0], nc[1]), const, rot)
     return words[0] & MASK32, words[1] & MASK32
 
 def salted_id(call_id, s0, s2, s3):
@@ -168,12 +170,14 @@ def encode_string(text, call_id, seeds, allow_compress=True, salt=None):
     key = seeds["KEY"]
     const = seeds.get("CC", CHACHA_CONST)
     rot = seeds.get("ROT", DEFAULT_ROT)
-    alphabet = build_alphabet(key, seeds["NONCE_BASE"], const, rot)
+    nc = seeds.get("NC", (0xC2B2AE35, 0x9E3779B9))
+    as_seed = seeds.get("AS", 0xA5A5A5A5)
+    alphabet = build_alphabet(key, seeds["NONCE_BASE"], const, rot, nc, as_seed)
     if len(alphabet) != 91:
         return None
     payload = pack_payload(text.encode("utf-8"), allow_compress=allow_compress)
     eff_id = salted_id(call_id, *salt) if salt else call_id
-    nonce_lo, nonce_hi = derive_nonce(eff_id, key, seeds["NONCE_BASE"], const, rot)
+    nonce_lo, nonce_hi = derive_nonce(eff_id, key, seeds["NONCE_BASE"], const, rot, nc)
     ks = keystream(key, nonce_lo, nonce_hi, len(payload), const, rot)
     encrypted = bytes(b ^ k for b, k in zip(payload, ks))
     return base91_encode(encrypted, alphabet)
@@ -182,13 +186,15 @@ def decode_string(encoded, call_id, seeds, salt=None):
     key = seeds["KEY"]
     const = seeds.get("CC", CHACHA_CONST)
     rot = seeds.get("ROT", DEFAULT_ROT)
-    alphabet = build_alphabet(key, seeds["NONCE_BASE"], const, rot)
+    nc = seeds.get("NC", (0xC2B2AE35, 0x9E3779B9))
+    as_seed = seeds.get("AS", 0xA5A5A5A5)
+    alphabet = build_alphabet(key, seeds["NONCE_BASE"], const, rot, nc, as_seed)
     ra = {c: i for i, c in enumerate(alphabet)}
     encrypted = base91_decode(encoded, ra)
     if encrypted is None:
         return None
     eff_id = salted_id(call_id, *salt) if salt else call_id
-    nonce_lo, nonce_hi = derive_nonce(eff_id, key, seeds["NONCE_BASE"], const, rot)
+    nonce_lo, nonce_hi = derive_nonce(eff_id, key, seeds["NONCE_BASE"], const, rot, nc)
     ks = keystream(key, nonce_lo, nonce_hi, len(encrypted), const, rot)
     payload = bytes(b ^ k for b, k in zip(encrypted, ks))
     data = unpack_payload(payload)
@@ -198,7 +204,8 @@ def encrypt_bytes(data, call_id, seeds):
     key = seeds["KEY"]
     const = seeds.get("CC", CHACHA_CONST)
     rot = seeds.get("ROT", DEFAULT_ROT)
-    nonce_lo, nonce_hi = derive_nonce(call_id, key, seeds["NONCE_BASE"], const, rot)
+    nc = seeds.get("NC", (0xC2B2AE35, 0x9E3779B9))
+    nonce_lo, nonce_hi = derive_nonce(call_id, key, seeds["NONCE_BASE"], const, rot, nc)
     ks = keystream(key, nonce_lo, nonce_hi, len(data), const, rot)
     return bytes(b ^ k for b, k in zip(data, ks))
     
