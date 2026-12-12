@@ -3,7 +3,7 @@ import string
 import secrets
 from crypto import CHACHA_CONST, CHACHA_ROUNDS, MASK32
 
-WEAK_VERSION = "2.5"
+WEAK_VERSION = "2.4"
 WEAK_REPO_URL = "https://github.com/Melodieshusband/Weak-Lua-Obfuscator"
 
 _used_names = set()
@@ -756,16 +756,16 @@ def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var
     key_table_decl = f"local {key_v}={{{','.join(key_field_exprs)}}} "
 
     if target == "roblox":
+        from datetime import datetime, timezone
         env_a0 = key_rng.randint(0x10000000, 0xFFFFFFFF)
         env_mul = key_rng.randrange(0x10001, 0x1FFFFF, 2)
         env_rot = key_rng.randint(3, 29)
-        py_ed = env_a0
-        for ev in (-217950, 638848, 38600, 5, 8, 26910, 20231114, 36423, 19):
-            en = int(ev) % 4294967296
-            py_ed = ((py_ed ^ en) & 0xFFFFFFFF)
-            py_ed = (((py_ed << env_rot) | (py_ed >> (32 - env_rot))) & 0xFFFFFFFF)
-            py_ed = (py_ed * env_mul) & 0xFFFFFFFF
-        nb_decl_body, nb_expr = scatter_value(nonce_base ^ py_ed, rot_pool)
+        pre_ts = key_rng.randint(1400000000, 1900000000)
+        pre_dt = datetime.fromtimestamp(pre_ts, tz=timezone.utc)
+        pre_ymd = pre_dt.year * 10000 + pre_dt.month * 100 + pre_dt.day
+        pre_bits = key_rng.randint(1, 31)
+        pre_lz = key_rng.randint(1, 20)
+        pre_clz_in = (1 << (31 - pre_lz)) | key_rng.randint(0, (1 << (31 - pre_lz)) - 1)
         ed_v = gen_name()
         ed_m_v = gen_name()
         ed_r_v = gen_name()
@@ -773,6 +773,25 @@ def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var
         ed_cf_v = gen_name()
         ed_utc_v = gen_name()
         ed_cnt_v = gen_name()
+        pre_checks = [
+            (-217950, f"{ed_m_v}(math.round(math.noise(1.234,5.678,9.012)*1000000)) "),
+            (638848, f"{ed_m_v}({ed_r_v}:NextInteger(1,1000000)) "),
+            (5, f"{ed_m_v}(vector.magnitude(vector.create(3,4,0))) "),
+            (pre_lz, f"{ed_m_v}(bit32.countlz({hex(pre_clz_in)})) "),
+            (26910, f"{ed_m_v}(math.round(PhysicalProperties.new(Enum.Material.Granite).Density*10000)) "),
+            (pre_ymd, f"{ed_m_v}({ed_utc_v}.Year*10000+{ed_utc_v}.Month*100+{ed_utc_v}.Day) "),
+            (36423, f"{ed_m_v}(math.round({ed_cf_v}[4]*100000)) "),
+            (pre_bits, f"{ed_m_v}(buffer.readbits({ed_b_v},0,5)) "),
+        ]
+        key_rng.shuffle(pre_checks)
+        py_ed = env_a0
+        for ev, _ in pre_checks:
+            en = int(ev) % 4294967296
+            py_ed = ((py_ed ^ en) & 0xFFFFFFFF)
+            py_ed = (((py_ed << env_rot) | (py_ed >> (32 - env_rot))) & 0xFFFFFFFF)
+            py_ed = (py_ed * env_mul) & 0xFFFFFFFF
+        nb_decl_body, nb_expr = scatter_value(nonce_base ^ py_ed, rot_pool)
+        pre_calls_lua = "".join(lua_stmt for _, lua_stmt in pre_checks)
         env_bind_lua = (
             f"do local {ed_v}=bit32.bxor({hex(env_a0 ^ 0x5A3C9617)},0x5A3C9617) "
             f"local function {ed_m_v}(v) local n=math.floor(v)%4294967296 "
@@ -780,19 +799,11 @@ def build_runtime_header(seeds, var_k, var_Q, var_G, var_B, var_f, var_V, wm_var
             f"local xl=bit32.band(x,0xFFFF) local xh=bit32.rshift(x,16) "
             f"{ed_v}=((xl*{env_mul})+(((xh*{env_mul})%65536)*65536))%4294967296 end "
             f"local {ed_r_v}=Random.new(133742) "
-            f"local {ed_b_v}=buffer.create(4) buffer.writebits({ed_b_v},0,5,19) "
+            f"local {ed_b_v}=buffer.create(4) buffer.writebits({ed_b_v},0,5,{pre_bits}) "
             f"local {ed_cf_v}={{CFrame.fromAxisAngle(Vector3.new(1,2,3).Unit,1.25):GetComponents()}} "
-            f"local {ed_utc_v}=DateTime.fromUnixTimestamp(1700000000):ToUniversalTime() "
+            f"local {ed_utc_v}=DateTime.fromUnixTimestamp({pre_ts}):ToUniversalTime() "
             f"local {ed_cnt_v}=0 {ed_cnt_v}+=1 "
-            f"{ed_m_v}(math.round(math.noise(1.234,5.678,9.012)*1000000)) "
-            f"{ed_m_v}({ed_r_v}:NextInteger(1,1000000)) "
-            f"{ed_m_v}({ed_r_v}:NextInteger(1,1000000)) "
-            f"{ed_m_v}(vector.magnitude(vector.create(3,4,0))) "
-            f"{ed_m_v}(bit32.countlz(0x00F00000)) "
-            f"{ed_m_v}(math.round(PhysicalProperties.new(Enum.Material.Granite).Density*10000)) "
-            f"{ed_m_v}({ed_utc_v}.Year*10000+{ed_utc_v}.Month*100+{ed_utc_v}.Day) "
-            f"{ed_m_v}(math.round({ed_cf_v}[4]*100000)) "
-            f"{ed_m_v}(buffer.readbits({ed_b_v},0,5)) "
+            f"{pre_calls_lua}"
             f"{nb_v}=bit32.bxor({nb_v},{ed_v}) end "
         )
     else:
@@ -2515,11 +2526,38 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
         py_mix(1)
     pc_st1 = py_state_hash(py_a1, py_a2)
 
-    for val in (-217950, 333565, -1, -3, -75, 78125, 4, 125, 1500, 15000, 161803, 628319, 271828, 141421, 8, 20, 0x78563412, 0xFFFFFFAF):
+    from datetime import datetime, timezone
+    import hashlib
+
+    v3_probe_str = f"{gen_name()}_{rng.randint(10000, 99999)}"
+    v3_probe_bytes = v3_probe_str.encode("utf-8")
+    v3_sha256_u32 = int.from_bytes(hashlib.sha256(v3_probe_bytes).digest()[:4], "little")
+    v3_blake2b_u32 = int.from_bytes(hashlib.blake2b(v3_probe_bytes, digest_size=32).digest()[:4], "little")
+    v3_sha1_u32 = int.from_bytes(hashlib.sha1(v3_probe_bytes).digest()[:4], "little")
+    v3_md5_u32 = int.from_bytes(hashlib.md5(v3_probe_bytes).digest()[:4], "little")
+
+    v3_ts = rng.randint(1400000000, 1900000000)
+    v3_dt = datetime.fromtimestamp(v3_ts, tz=timezone.utc)
+    v3_iso_bytes = v3_dt.strftime("%Y-%m-%dT%H:%M:%SZ").encode("ascii")
+    v3_ymd = v3_dt.year * 10000 + v3_dt.month * 100 + v3_dt.day
+
+    v3_hr = rng.randint(16, 240)
+    v3_hg = rng.randint(16, 240)
+    v3_hb = rng.randint(16, 240)
+    v3_hex_upper = f"#{v3_hr:02X}{v3_hg:02X}{v3_hb:02X}"
+    v3_hex_lower = f"{v3_hr:02x}{v3_hg:02x}{v3_hb:02x}".encode("ascii")
+
+    v3_b1 = rng.randint(1, 31)
+    v3_b2 = rng.randint(1, 127)
+    v3_pu = rng.randint(0x10000000, 0xFFFFFFFF)
+    v3_bsw_in = rng.randint(0x10000000, 0xFFFFFFFF)
+    v3_bsw_out = int.from_bytes(v3_bsw_in.to_bytes(4, "big"), "little")
+
+    for val in (-217950, 333565, -1, -3, -75, 78125, 4, 125, 1500, 15000, 161803, 628319, 271828, 141421, 8, 20, v3_bsw_out, 0xFFFFFFAF):
         py_mix(val)
     pc_st2 = py_state_hash(py_a1, py_a2)
 
-    for val in (0x54442D18, 0x400921FB, 0x54442D18, -1, -32767, 19, 85, 0xDEADBEEF, 325, -123456):
+    for val in (0x54442D18, 0x400921FB, 0x54442D18, -1, -32767, v3_b1, v3_b2, v3_pu, 325, -123456):
         py_mix(val)
     py_mix_bytes(b"XYZhi")
     py_mix(7)
@@ -2540,14 +2578,14 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
 
     for val in (36423, 3981, 5000, 10000, -2500, 84, 1000, 1000, 18000, 46800, 90000):
         py_mix(val)
-    py_mix_bytes(b"ff8020")
+    py_mix_bytes(v3_hex_lower)
     for val in (21, 977375, 403200, -64137, 26910, 4000, 2000):
         py_mix(val)
-    py_mix_bytes(b"2023-11-14T22:13:20Z")
-    py_mix(20231114)
+    py_mix_bytes(v3_iso_bytes)
+    py_mix(v3_ymd)
     pc_st6 = py_state_hash(py_a1, py_a2)
 
-    for val in (10, 15, 13, 2, 0x107BC35B, 0xC7959B5E, 0xF2D5DD72, 0x606F734B, 0x0914CA27, 128):
+    for val in (10, 15, 13, 2, v3_sha256_u32, 0xC7959B5E, v3_blake2b_u32, v3_sha1_u32, v3_md5_u32, 128):
         py_mix(val)
     py_mix_bytes(b"a%20b%26c%3D1%2B2")
     pc_st7 = py_state_hash(py_a1, py_a2)
@@ -2597,6 +2635,7 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
     bp_s = enc_call("BasePart")
     inst_s = enc_call("Instance")
     prb_s = enc_call("WeakRobloxProbe")
+    prb_dyn_s = enc_call(v3_probe_str)
     cat_s = enc_call("WeakProbeCat")
     attr_s = enc_call("TestAttr")
     tag_s = enc_call("TestTag")
@@ -2611,7 +2650,7 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
     fnt_s = enc_call("Font")
     bold_s = enc_call("Bold")
     bred_s = enc_call("Bright red")
-    hex_in_s = enc_call("#FF8020")
+    hex_in_s = enc_call(v3_hex_upper)
     fp_s = enc_call("Folder.Part")
     url_in_s = enc_call("a b&c=1+2")
     uri_s = enc_call("rbxassetid://12345")
@@ -2708,7 +2747,7 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
             f"if not math.isfinite(1) or not math.isinf(1/0) or not math.isnan(0/0) or not math.isnan(math.nan) then {poi_v}() end "
             f"{mix_v}(n1) {mix_v}(n2) {mix_v}(fm) {mix_v}(mi) {mix_v}(math.round(mf*100)) {mix_v}(math.round(fr1*100000)) {mix_v}(fr2) {mix_v}(math.round(ld*10)) "
             f"{mix_v}(math.round(math.lerp(10,30,0.25)*100)) {mix_v}(math.round(math.map(5,0,10,100,200)*100)) {mix_v}(math.round(math.phi*100000)) {mix_v}(math.round(math.tau*100000)) {mix_v}(math.round(math.e*100000)) {mix_v}(math.round(math.sqrt2*100000)) "
-            f"local clz=bit32.countlz(0x00F00000) local crz=bit32.countrz(0x00F00000) local bsw=bit32.byteswap(0x12345678) local bre=bit32.replace(0xFFFFFFFF,0xA,4,4) "
+            f"local clz=bit32.countlz(0x00F00000) local crz=bit32.countrz(0x00F00000) local bsw=bit32.byteswap({hex(v3_bsw_in)}) local bre=bit32.replace(0xFFFFFFFF,0xA,4,4) "
             f"if bit32.arshift(-16,2)~=0xFFFFFFFC or bit32.extract(0xABCD,4,8)~=0xBC then {poi_v}() end "
             f"{mix_v}(clz) {mix_v}(crz) {mix_v}(bsw) {mix_v}(bre) "
             f"{pc_v}={sh_v}({a1_v},{a2_v}) "
@@ -2766,8 +2805,8 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
             f"local stf=SharedTable.cloneAndFreeze(st,true) if not SharedTable.isFrozen(stf) or pcall(function() stf.a=1 end)~=false then {poi_v}() end "
             f"{mix_v}(inc) {mix_v}(st.a) {mix_v}(st.k) {mix_v}(sz) "
             f"local cnt=Content.fromUri({uri_s}) if typeof(cnt)~={cnt_s} or cnt.Uri~={uri_s} then {poi_v}() end "
-            f"local enc=game:GetService({enc_svc_s}) local emsg=buffer.fromstring({prb_s}) "
-            f"local hs=enc:ComputeBufferHash(emsg,Enum.HashAlgorithm.Sha256) local hb3=enc:ComputeBufferHash(emsg,Enum.HashAlgorithm.Blake3) local hb2=enc:ComputeBufferHash(emsg,Enum.HashAlgorithm.Blake2b) local hs1=enc:ComputeBufferHash(emsg,Enum.HashAlgorithm.Sha1) local hm5=enc:ComputeBufferHash(emsg,Enum.HashAlgorithm.Md5) "
+            f"local enc=game:GetService({enc_svc_s}) local emsg=buffer.fromstring({prb_s}) local edyn=buffer.fromstring({prb_dyn_s}) "
+            f"local hs=enc:ComputeBufferHash(edyn,Enum.HashAlgorithm.Sha256) local hb3=enc:ComputeBufferHash(emsg,Enum.HashAlgorithm.Blake3) local hb2=enc:ComputeBufferHash(edyn,Enum.HashAlgorithm.Blake2b) local hs1=enc:ComputeBufferHash(edyn,Enum.HashAlgorithm.Sha1) local hm5=enc:ComputeBufferHash(edyn,Enum.HashAlgorithm.Md5) "
             f"if buffer.len(hs)~=32 or buffer.len(hb3)~=32 or buffer.len(hm5)~=16 then {poi_v}() end "
             f"local b64=enc:Base64Encode(emsg) if buffer.tostring(enc:Base64Decode(b64))~={prb_s} then {poi_v}() end "
             f"local comp=enc:CompressBuffer(buffer.fromstring(string.rep({abcd_s},32)),Enum.CompressionAlgorithm.Zstd) local decomp=enc:DecompressBuffer(comp,Enum.CompressionAlgorithm.Zstd) "
@@ -2811,9 +2850,9 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
             f"local lo32=buffer.readu32(b,0) local hi32=buffer.readu32(b,4) "
             f"buffer.copy(b,1,b,0,4) local ov32=buffer.readu32(b,1) "
             f"local b4=buffer.create(4) buffer.writeu8(b4,0,0xFF) buffer.writeu16(b4,2,0x8001) local i8v=buffer.readi8(b4,0) local i16v=buffer.readi16(b4,2) "
-            f"local bb=buffer.create(4) buffer.writebits(bb,0,5,19) buffer.writebits(bb,5,7,85) local b1=buffer.readbits(bb,0,5) local b2=buffer.readbits(bb,5,7) "
+            f"local bb=buffer.create(4) buffer.writebits(bb,0,5,{v3_b1}) buffer.writebits(bb,5,7,{v3_b2}) local b1=buffer.readbits(bb,0,5) local b2=buffer.readbits(bb,5,7) "
             f"{mix_v}(lo32) {mix_v}(hi32) {mix_v}(ov32) {mix_v}(i8v) {mix_v}(i16v) {mix_v}(b1) {mix_v}(b2) "
-            f"local sp1=string.pack({sp_f1_s},0xDEADBEEF,3.25) local pu,pf=string.unpack({sp_f1_s},sp1) local sp2=string.pack({sp_f2_s},-123456,{xyz_s},{hi_s}) local s1,s2,s3=string.unpack({sp_f2_s},sp2) "
+            f"local sp1=string.pack({sp_f1_s},{hex(v3_pu)},3.25) local pu,pf=string.unpack({sp_f1_s},sp1) local sp2=string.pack({sp_f2_s},-123456,{xyz_s},{hi_s}) local s1,s2,s3=string.unpack({sp_f2_s},sp2) "
             f"{mix_v}(pu) {mix_v}(math.round(pf*100)) {mix_v}(s1) {mixs_v}(s2..s3) {mix_v}(string.packsize({sp_f3_s})) "
             f"local nfc=utf8.nfcnormalize('Cafe\\204\\129') local nfd=utf8.nfdnormalize('Caf\\195\\169') "
             f"local gc=0 for _ in utf8.graphemes('a\\204\\129b') do gc+=1 end local ulen,ubad=utf8.len('abc\\255def') if ulen~=nil or ubad~=4 then {poi_v}() end "
@@ -2834,7 +2873,7 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
             f"{mix_v}(te) {mix_v}(tb) {mix_v}(tk) "
             f"local pp=PhysicalProperties.new(Enum.Material.Granite) local pd=math.round(pp.Density*10000) local pf=math.round(pp.Friction*10000) local pe=math.round(pp.Elasticity*10000) "
             f"{mix_v}(pd) {mix_v}(pf) {mix_v}(pe) "
-            f"local dt=DateTime.fromUnixTimestamp(1700000000) local iso=dt:ToIsoDate() local utc=dt:ToUniversalTime() "
+            f"local dt=DateTime.fromUnixTimestamp({v3_ts}) local iso=dt:ToIsoDate() local utc=dt:ToUniversalTime() "
             f"{mixs_v}(iso) {mix_v}(utc.Year*10000+utc.Month*100+utc.Day) "
             f"local ud=UDim2.new(0.25,10,0.5,-20):Lerp(UDim2.new(0.75,30,1.0,20),0.5) local rect=Rect.new(10,20,50,80) local ray=Ray.new(Vector3.new(0,0,0),Vector3.new(0,10,0)) local reg=Region3.new(Vector3.new(-2,0,1),Vector3.new(4,8,7)) local fnt=Font.fromEnum(Enum.Font.GothamBold) "
             f"if ud.X.Scale~=0.5 or ud.X.Offset~=20 or rect.Width~=40 or ray:Distance(Vector3.new(3,5,4))~=5 or reg.Size~=Vector3.new(6,8,6) or typeof(fnt)~={fnt_s} or fnt.Weight.Name~={bold_s} then {poi_v}() end "
