@@ -18,8 +18,10 @@ def main():
     at_minimal = '--minimal-anti-tamper' in raw_args
     at_full = '--full-anti-tamper' in raw_args
     at_v1 = '--at-v1' in raw_args
+    at_v2 = '--at-v2' in raw_args
+    at_v3 = '--at-v3' in raw_args
 
-    at_version = "v1" if at_v1 else "v2"
+    at_version = "v1" if at_v1 else ("v2" if at_v2 else "v3")
 
     target_names = []
     target_flags = {
@@ -145,6 +147,8 @@ def main():
         print("  --minimal-anti-tamper    Relaxed checks for sandboxes/hooked environments")
         print("  --no-anti-tamper         Disable anti-tamper")
         print("  --at-v1                  Use legacy Anti-Tamper v1 (Roblox physics/timing)")
+        print("  --at-v2                  Use Anti-Tamper v2")
+        print("  --at-v3                  Use Anti-Tamper v3 (hardened Roblox state-machine, default)")
         sys.exit(1)
 
     if force_vm and force_fold:

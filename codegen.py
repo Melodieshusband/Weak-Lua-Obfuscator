@@ -2334,14 +2334,273 @@ def build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=None, target="
             f"if {sus_v}>0 then {detect_var}=true {kill_v}() end "
         )
 
+    if target in ("luau", "roblox"):
+        parts.append(
+            f"do if buffer and buffer.writebits and buffer.readbits then "
+            f"local {buf_v}=buffer.create(4) "
+            f"buffer.writebits({buf_v},0,5,19) buffer.writebits({buf_v},5,7,85) "
+            f"if buffer.readbits({buf_v},0,5)~=19 or buffer.readbits({buf_v},5,7)~=85 or (typeof and typeof({buf_v})~='buffer') then {detect_var}=true {kill_v}() end "
+            f"end end "
+        )
+        parts.append(
+            f"do local {p_ok_v},{p_msg_v}=xpcall(function() error({{code=42}}) end,function(e) return type(e)=='table' and e.code or -1 end) "
+            f"if {p_ok_v}~=false or {p_msg_v}~=42 then {detect_var}=true {kill_v}() end end "
+        )
+        if level == "full":
+            parts.append(
+                f"do if debug and debug.info then "
+                f"local {s_v},{l_v},_,{a_v},{v_v}=debug.info(print,'slnaf') "
+                f"if {s_v}~='[C]' or {l_v}~=-1 or {a_v}~=0 or {v_v}~=true then {detect_var}=true {kill_v}() end "
+                f"end end "
+            )
+
+    if target == "roblox":
+        parts.append(
+            f"do if vector and vector.create then "
+            f"local {v_v}=vector.create(3,4,0) "
+            f"if type({v_v})~='vector' or typeof({v_v})~='Vector3' or vector.magnitude({v_v})~=5 or vector.dot(vector.create(1,2,3),vector.create(4,-5,6))~=12 then {detect_var}=true {kill_v}() end "
+            f"end end "
+        )
+        parts.append(
+            f"do local {a_v}=Random.new(133742) "
+            f"if {a_v}:NextInteger(1,1000000)~=638848 or {a_v}:NextInteger(1,1000000)~=38600 or math.floor({a_v}:NextNumber()*1000000)~=674136 then {detect_var}=true {kill_v}() end end "
+        )
+        parts.append(
+            f"do local {cf_v}=CFrame.new(1,2,3)*CFrame.Angles(0,math.pi/2,0) "
+            f"local {s_v}=Color3.fromRGB(255,128,0) "
+            f"local {f1_v},{f2_v},{l_v}={s_v}:ToHSV() "
+            f"if math.round({cf_v}.LookVector.X*1000)~=-1000 or math.round({cf_v}.LookVector.Z*1000)~=0 or math.round({f1_v}*1000)~=84 or math.round({f2_v}*1000)~=1000 or math.round({l_v}*1000)~=1000 or BrickColor.new('Bright red').Number~=21 then {detect_var}=true {kill_v}() end end "
+        )
+
     head, tail = parts[:3], parts[3:]
     rng.shuffle(tail)
     return "".join(head + tail)
 
 
-def build_anti_tamper(seeds, rng, var_k, encode_fn, detect_var=None, level="full", version="v2", target="luau"):
+def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="luau", level="full"):
+    if level not in ("full", "minimal", "none"):
+        level = "full"
+    if level == "none":
+        return ""
+    if target != "roblox":
+        return build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=detect_var, target=target, level=level)
+
+    def enc_call(text):
+        enc, cid, s0, s2, s3 = encode_fn(text)
+        return f'{var_k}("{enc}",1,{s0},{cid},{cid},{s2},{s3})'
+
+    tamp_v = gen_name()
+    trip_v = gen_name()
+    mul_v = gen_name()
+    a1_v = gen_name()
+    a2_v = gen_name()
+    mix_v = gen_name()
+    mixs_v = gen_name()
+    poi_v = gen_name()
+    pc_v = gen_name()
+    msk_v = gen_name()
+    stp_v = gen_name()
+    dn_v = gen_name()
+    set_det = f"{detect_var}=true " if detect_var else ""
+
+    locked_s = enc_call("The metatable is locked")
+    enc_svc_s = enc_call("EncodingService")
+    twn_svc_s = enc_call("TweenService")
+    http_svc_s = enc_call("HttpService")
+    run_svc_s = enc_call("RunService")
+    ws_s = enc_call("Workspace")
+    plrs_s = enc_call("Players")
+    dm_s = enc_call("DataModel")
+    sp_s = enc_call("ServiceProvider")
+    wr_s = enc_call("WorldRoot")
+    pv_s = enc_call("PVInstance")
+    mdl_s = enc_call("Model")
+    fld_s = enc_call("Folder")
+    prt_s = enc_call("Part")
+    bp_s = enc_call("BasePart")
+    inst_s = enc_call("Instance")
+    prb_s = enc_call("WeakRobloxProbe")
+    cat_s = enc_call("WeakProbeCat")
+    attr_s = enc_call("TestAttr")
+    tag_s = enc_call("TestTag")
+
+    bad_globals_expr = "{" + ",".join(enc_call(bg) for bg in [
+        "__LUNE__", "__LUTE__", "wally", "rojo", "selene", "darklua", "remodel",
+        "MobDebug", "remdebug", "ldb", "BreakpointHook", "__BREAKPOINT__", "__DEBUG__", "__ATTACHED__",
+    ]) + "}"
+    bad_mods_expr = "{" + ",".join(enc_call(bm) for bm in [
+        "@lune/fs", "@lune/process", "@lune/net", "@lune/task", "@lune/luau",
+        "@lune/roblox", "@lute/fs", "@std/fs",
+    ]) + "}"
+
+    code = (
+        f"do local {tamp_v}=false "
+        f"local function {trip_v}() {tamp_v}=true {set_det}while true do error('',0) end end "
+        f"local function {mul_v}(a,b) local al=bit32.band(a,0xFFFF) local ah=bit32.rshift(a,16) local bl=bit32.band(b,0xFFFF) local bh=bit32.rshift(b,16) local lo=al*bl local mid=((ah*bl)+(al*bh))%65536 return (lo+mid*65536)%4294967296 end "
+        f"local {a1_v}=0x811C9DC5 local {a2_v}=0x9E3779B9 "
+        f"local function {mix_v}(v) local n=math.floor(tonumber(v) or 0)%4294967296 {a1_v}=bit32.bxor({a1_v},n) {a1_v}={mul_v}(bit32.lrotate({a1_v},13),16777619) {a2_v}=bit32.bxor(({a2_v}+n+0x517CC1B7)%4294967296,bit32.rrotate({a1_v},7)) end "
+        f"local function {mixs_v}(s) for i=1,#s do {mix_v}(string.byte(s,i)*(i+31)) end end "
+        f"local function {poi_v}() {a1_v}=bit32.bxor({a1_v},0xDEADC0DE) {a2_v}=bit32.bxor({a2_v},0xBADF00D5) {trip_v}() end "
+        f"local {pc_v}=0x4A19C203 local {msk_v}=0 local {stp_v}=0 local {dn_v}=false "
+        f"while not {dn_v} do {stp_v}+=1 if {stp_v}>16 then {poi_v}() end "
+        f"if {pc_v}==0x58D71E4A then {msk_v}=bit32.bor({msk_v},16) "
+        f"local v3=Vector3.new(1,2,3) local vc=vector.create(1,2,3) if type(v3)~='vector' or typeof(v3)~='Vector3' or not rawequal(v3,vc) then {poi_v}() end "
+        f"if Vector3.FromNormalId(Enum.NormalId.Top)~=Vector3.new(0,1,0) or Vector3.FromAxis(Enum.Axis.Z)~=Vector3.new(0,0,1) then {poi_v}() end "
+        f"local v34=vector.create(3,4,0) local mag=vector.magnitude(v34) local dot=vector.dot(vector.create(1,2,3),vector.create(4,-5,6)) local ang=math.round(vector.angle(vector.create(1,0,0),vector.create(0,1,0))*100000) "
+        f"if mag~=5 or dot~=12 or ang~=157080 then {poi_v}() end "
+        f"if not v3:FuzzyEq(Vector3.new(1.00001,2.00001,3.00001),0.001) or v3:FuzzyEq(Vector3.new(4,5,6),0.001) or pcall(function() v3.X=9 end)~=false then {poi_v}() end "
+        f"local v16=Vector3int16.new(30000,-1000,42) if type(v16)~='userdata' or typeof(v16)~='Vector3int16' or v16.X~=30000 or v16.Y~=-1000 or v16.Z~=42 then {poi_v}() end "
+        f"local faces=Faces.new(Enum.NormalId.Top,Enum.NormalId.Front) local axes=Axes.new(Enum.Axis.X,Enum.Axis.Z) if not faces.Top or faces.Bottom or not faces.Front or not axes.X or axes.Y or not axes.Z then {poi_v}() end "
+        f"{mix_v}(mag) {mix_v}(dot) {mix_v}(ang) {mix_v}(v16.X+v16.Y+v16.Z) "
+        f"local r1=Random.new(133742) local i1=r1:NextInteger(1,1000000) local i2=r1:NextInteger(1,1000000) local i3=math.floor(r1:NextNumber()*1000000) "
+        f"if i1~=638848 or i2~=38600 or i3~=674136 then {poi_v}() end {mix_v}(i1) {mix_v}(i2) {mix_v}(i3) "
+        f"local r2=Random.new(987654321) local uv=r2:NextUnitVector() local ux=math.round(uv.X*100000) local uy=math.round(uv.Y*100000) local uz=math.round(uv.Z*100000) "
+        f"if ux~=5359 or uy~=97940 or uz~=-19470 then {poi_v}() end "
+        f"local shuf={{1,2,3,4,5,6}} r2:Shuffle(shuf) if table.concat(shuf,',')~='6,5,1,4,3,2' then {poi_v}() end "
+        f"{mix_v}(ux) {mix_v}(uy) {mix_v}(uz) for _,sv in ipairs(shuf) do {mix_v}(sv) end "
+        f"{pc_v}=bit32.bxor({a1_v},0x1AFEB4C5) "
+        f"elseif {pc_v}==0x91E407B2 then {msk_v}=bit32.bor({msk_v},2) "
+        f"local n1=math.round(math.noise(1.234,5.678,9.012)*1000000) local n2=math.round(math.noise(-0.37,2.71,-4.19)*1000000) "
+        f"local fm=math.fmod(-7,3) local mi,mf=math.modf(-3.75) local fr1,fr2=math.frexp(12.5) local ld=math.ldexp(0.78125,4) "
+        f"if n1~=-217950 or n2~=333565 or fm~=-1 or mi~=-3 or mf~=-0.75 or fr1~=0.78125 or fr2~=4 or ld~=12.5 then {poi_v}() end "
+        f"if math.round(2.5)~=3 or math.round(-2.5)~=-3 or (1/math.sign(-0.0))~=math.huge then {poi_v}() end "
+        f"if not math.isfinite(1) or not math.isinf(1/0) or not math.isnan(0/0) or not math.isnan(math.nan) then {poi_v}() end "
+        f"if math.lerp(10,30,0.25)~=15 or math.map(5,0,10,100,200)~=150 or math.abs(math.phi-1.6180339887)>=1e-6 or math.abs(math.tau-6.2831853071)>=1e-6 then {poi_v}() end "
+        f"{mix_v}(n1) {mix_v}(n2) {mix_v}(fm) {mix_v}(mi) {mix_v}(math.round(mf*100)) {mix_v}(math.round(fr1*100000)) {mix_v}(fr2) {mix_v}(math.round(ld*10)) "
+        f"{mix_v}(math.round(math.lerp(10,30,0.25)*100)) {mix_v}(math.round(math.map(5,0,10,100,200)*100)) {mix_v}(math.round(math.phi*100000)) {mix_v}(math.round(math.tau*100000)) {mix_v}(math.round(math.e*100000)) {mix_v}(math.round(math.sqrt2*100000)) "
+        f"local clz=bit32.countlz(0x00F00000) local crz=bit32.countrz(0x00F00000) local bsw=bit32.byteswap(0x12345678) local bre=bit32.replace(0xFFFFFFFF,0xA,4,4) "
+        f"if clz~=8 or crz~=20 or bsw~=0x78563412 or bre~=0xFFFFFFAF or bit32.arshift(-16,2)~=0xFFFFFFFC or bit32.extract(0xABCD,4,8)~=0xBC then {poi_v}() end "
+        f"{mix_v}(clz) {mix_v}(crz) {mix_v}(bsw) {mix_v}(bre) "
+        f"{pc_v}=bit32.bxor({a1_v},0x59A89D3A) "
+        f"elseif {pc_v}==0x7C95E320 then {msk_v}=bit32.bor({msk_v},128) "
+        f"if typeof(game)~={inst_s} or game.ClassName~={dm_s} or not game:IsA({sp_s}) or game:IsA({mdl_s}) then {poi_v}() end "
+        f"if typeof(workspace)~={inst_s} or workspace.ClassName~={ws_s} or not workspace:IsA({wr_s}) or not workspace:IsA({pv_s}) or not workspace:IsA({mdl_s}) then {poi_v}() end "
+        f"if not rawequal(workspace,game:GetService({ws_s})) or not rawequal(game:GetService({plrs_s}),game:FindFirstChildOfClass({plrs_s})) then {poi_v}() end "
+        f"if not rawequal(game.IsA,workspace.IsA) or not rawequal(game.FindFirstChild,workspace.FindFirstChild) then {poi_v}() end "
+        f"local rs=game:GetService({run_svc_s}) if typeof(rs)~={inst_s} or rs.ClassName~={run_svc_s} or (rs:IsClient() and rs:IsServer()) then {poi_v}() end "
+        f"if type(version())~='string' or string.match(version(),'^%d+%.%d+')==nil then {poi_v}() end "
+        f"local pt_items=Enum.PartType:GetEnumItems() if #pt_items~=6 or Enum.PartType:FromValue(2)~=Enum.PartType.Cylinder or Enum.PartType:FromName('Ball')~=Enum.PartType.Ball then {poi_v}() end "
+        f"{mix_v}(#pt_items) {mix_v}(Enum.PartType:FromValue(2).Value) "
+        f"local f1=Instance.new({fld_s}) local f2=Instance.new({fld_s}) local p1=Instance.new({prt_s}) p1.Parent=f1 "
+        f"if not rawequal(f1.Destroy,f2.Destroy) or f1:FindFirstChildWhichIsA({bp_s})~=p1 or not p1:IsDescendantOf(f1) or p1:IsDescendantOf(game) then {poi_v}() end "
+        f"if f1:GetFullName()~='Folder' or p1:GetFullName()~='Folder.Part' then {poi_v}() end {mixs_v}(p1:GetFullName()) "
+        f"f1:SetAttribute({attr_s},42) f1:SetAttribute('V3',Vector3.new(1,2,3)) f1:SetAttribute('C3',Color3.fromRGB(10,20,30)) f1:SetAttribute('NR',NumberRange.new(2,8)) f1:AddTag({tag_s}) "
+        f"local f3=Instance.fromExisting(f1) if f3:GetAttribute({attr_s})~=42 or not f3:HasTag({tag_s}) then {poi_v}() end "
+        f"local cl1=f1:Clone() if cl1:FindFirstChild({prt_s})==nil or cl1:GetAttribute('V3')~=Vector3.new(1,2,3) then {poi_v}() end "
+        f"p1.Archivable=false local cl2=f1:Clone() if cl2:FindFirstChild({prt_s})~=nil then {poi_v}() end "
+        f"local sig=f1.AttributeChanged local conn=sig:Connect(function() end) if typeof(sig)~='RBXScriptSignal' or typeof(conn)~='RBXScriptConnection' or conn.Connected~=true then {poi_v}() end "
+        f"conn:Disconnect() if conn.Connected~=false or pcall(function() f1.Parent=p1 end)~=false or pcall(function() f1.Parent=f1 end)~=false then {poi_v}() end "
+        f"cl1:Destroy() cl2:Destroy() f1:Destroy() f2:Destroy() f3:Destroy() "
+        f"if pcall(Instance.new,{dm_s})~=false or pcall(Instance.new,{bp_s})~=false or pcall(function() game.ClassName='Fake' end)~=false then {poi_v}() end "
+        f"if pcall(function() return game.__NoSuchProp991 end)~=false or pcall(function() return workspace.__NoSuchProp991 end)~=false or pcall(function() return Vector3.new().__NoSuchProp991 end)~=false or pcall(function() return CFrame.new().__NoSuchProp991 end)~=false or pcall(function() return Enum.Material.__NoSuchEnum991 end)~=false then {poi_v}() end "
+        f"local locked_objs={{game,Vector3.new(),CFrame.new(),Color3.new(),UDim2.new(),Random.new(1),DateTime.now(),SharedTable.new(),Enum,Enum.Material.Plastic}} "
+        f"for _,obj in ipairs(locked_objs) do if getmetatable(obj)~={locked_s} then {poi_v}() end end "
+        f"local env=(getfenv and getfenv(0)) or _ENV or _G or {{}} local bad_g={bad_globals_expr} for _,bg in ipairs(bad_g) do if rawget(env,bg)~=nil then {poi_v}() end end "
+        f"if type(require)=='function' then local bad_m={bad_mods_expr} for _,bm in ipairs(bad_m) do local okm,mod=pcall(require,bm) if okm and mod~=nil then {poi_v}() end end end "
+        f"{pc_v}=bit32.bxor({a1_v},0x6E1CBF89) "
+        f"elseif {pc_v}==0x4A19C203 then {msk_v}=bit32.bor({msk_v},1) "
+        f"if type(1)~='number' or type('')~='string' or type(true)~='boolean' or type({{}})~='table' or type(function() end)~='function' or type(nil)~='nil' then {poi_v}() end "
+        f"if typeof==nil or typeof(1)~='number' or typeof('')~='string' or typeof({{}})~='table' then {poi_v}() end "
+        f"if game==nil or workspace==nil or Instance==nil or Enum==nil or Vector3==nil or CFrame==nil or task==nil then {poi_v}() end "
+        f"if string.dump~=nil or (debug and debug.gethook and debug.gethook()~=nil) or debug==nil or type(debug.info)~='function' then {poi_v}() end "
+        f"local l3,l2,l1 l3=function(ex) return debug.info(0,'f')==debug.info and debug.info(1,'f')==l3 and debug.info(2,'f')==l2 and debug.info(3,'f')==l1 and l3==ex and debug.info(l1,'a')==1 and debug.info(l2,'a')==1 and debug.info(l3,'a')==1 end "
+        f"l2=function(ex) return l3(ex) end l1=function(ex) return l2(ex) end "
+        f"if not l1(l3) or debug.info({mix_v},'l')<=0 or debug.info({mul_v},'l')<=0 then {poi_v}() end "
+        f"local nc={{ {{print,'print'}},{{pcall,'pcall'}},{{xpcall,'xpcall'}},{{type,'type'}},{{typeof,'typeof'}},{{rawequal,'rawequal'}},{{rawget,'rawget'}},{{rawset,'rawset'}},{{rawlen,'rawlen'}},{{getmetatable,'getmetatable'}},{{setmetatable,'setmetatable'}},{{error,'error'}},{{select,'select'}},{{tonumber,'tonumber'}},{{tostring,'tostring'}},{{pairs,'pairs'}},{{ipairs,'ipairs'}},{{next,'next'}},{{newproxy,'newproxy'}},{{version,'version'}},{{gcinfo,'gcinfo'}},{{Instance.new,'new'}},{{Instance.fromExisting,'fromExisting'}},{{game.GetService,'GetService'}},{{game.IsA,'IsA'}},{{math.noise,'noise'}},{{buffer.writebits,'writebits'}},{{utf8.nfcnormalize,'nfcnormalize'}},{{coroutine.finally,'finally'}},{{coroutine.close,'close'}} }} "
+        f"for _,it in ipairs(nc) do local s,l,n,a,v=debug.info(it[1],'slnaf') if s~='[C]' or l~=-1 or n~=it[2] or a~=0 or v~=true then {poi_v}() end {mixs_v}(n) {mix_v}(a*17+(v and 1 or 0)) end "
+        f"local flibs={{math,string,table,bit32,buffer,vector,utf8,coroutine}} for _,lib in ipairs(flibs) do if type(lib)~='table' or not table.isfrozen(lib) then {poi_v}() end end "
+        f"local sent={{code=7331}} local okp,errp=pcall(error,sent,0) if okp~=false or not rawequal(errp,sent) then {poi_v}() end "
+        f"local okx,r1x,r2x=xpcall(function() error(sent) end,function(e) return e,999 end) if okx~=false or not rawequal(r1x,sent) or r2x~=nil then {poi_v}() end "
+        f"if pcall(setfenv,print,{{}})~=false or pcall(collectgarbage,'collect')~=false then {poi_v}() end "
+        f"local okgc,gcv=pcall(collectgarbage,'count') if not okgc or type(gcv)~='number' or gcv<=0 then {poi_v}() end "
+        f"{pc_v}=bit32.bxor({a1_v},0x174A022D) "
+        f"elseif {pc_v}==0x137F84D6 then {msk_v}=bit32.bor({msk_v},64) "
+        f"local st=SharedTable.new({{a=10,k=4}}) local inc=SharedTable.increment(st,'a',5) SharedTable.update(st,'k',function(old) return (old or 0)*3+1 end) local sz=SharedTable.size(st) "
+        f"if type(st)~='userdata' or typeof(st)~='SharedTable' or inc~=10 or st.a~=15 or st.k~=13 or sz~=2 then {poi_v}() end "
+        f"local stf=SharedTable.cloneAndFreeze(st,true) if not SharedTable.isFrozen(stf) or pcall(function() stf.a=1 end)~=false then {poi_v}() end "
+        f"{mix_v}(inc) {mix_v}(st.a) {mix_v}(st.k) {mix_v}(sz) "
+        f"local cnt=Content.fromUri('rbxassetid://12345') if typeof(cnt)~='Content' or cnt.Uri~='rbxassetid://12345' then {poi_v}() end "
+        f"local enc=game:GetService({enc_svc_s}) local emsg=buffer.fromstring({prb_s}) "
+        f"local hs=enc:ComputeBufferHash(emsg,Enum.HashAlgorithm.Sha256) local hb3=enc:ComputeBufferHash(emsg,Enum.HashAlgorithm.Blake3) local hb2=enc:ComputeBufferHash(emsg,Enum.HashAlgorithm.Blake2b) local hs1=enc:ComputeBufferHash(emsg,Enum.HashAlgorithm.Sha1) local hm5=enc:ComputeBufferHash(emsg,Enum.HashAlgorithm.Md5) "
+        f"if buffer.len(hs)~=32 or buffer.len(hb3)~=32 or buffer.len(hm5)~=16 then {poi_v}() end "
+        f"local b64=enc:Base64Encode(emsg) if buffer.tostring(enc:Base64Decode(b64))~={prb_s} then {poi_v}() end "
+        f"local comp=enc:CompressBuffer(buffer.fromstring(string.rep('ABCD',32)),Enum.CompressionAlgorithm.Zstd) local decomp=enc:DecompressBuffer(comp,Enum.CompressionAlgorithm.Zstd) "
+        f"if buffer.tostring(decomp)~=string.rep('ABCD',32) then {poi_v}() end "
+        f"{mix_v}(buffer.readu32(hs,0)) {mix_v}(buffer.readu32(hb3,0)) {mix_v}(buffer.readu32(hb2,0)) {mix_v}(buffer.readu32(hs1,0)) {mix_v}(buffer.readu32(hm5,0)) {mix_v}(#buffer.tostring(decomp)) "
+        f"local http=game:GetService({http_svc_s}) local url=http:UrlEncode('a b&c=1+2') "
+        f"if http:JSONEncode({{}})~='[]' or http:JSONEncode({{10,20}})~='[10,20]' or url~='a%20b%26c%3D1%2B2' then {poi_v}() end "
+        f"local jdec=http:JSONDecode(http:JSONEncode({{k=42}})) if type(jdec)~='table' or jdec.k~=42 or #http:GenerateGUID(false)<32 then {poi_v}() end "
+        f"{mixs_v}(url) {pc_v}=bit32.bxor({a1_v},0xF9F6469F) "
+        f"elseif {pc_v}==0xC630A971 then {msk_v}=bit32.bor({msk_v},8) "
+        f"local tf=table.freeze({{a=10,b=20}}) if not table.isfrozen(tf) or pcall(function() tf.a=99 end)~=false then {poi_v}() end "
+        f"local tc=table.clone(tf) if tc==tf or table.isfrozen(tc) then {poi_v}() end tc.a=99 if tc.a~=99 or table.find({{11,22,33}},22)~=2 then {poi_v}() end "
+        f"local lt={{}} local lo=setmetatable({{}},{{__metatable=lt}}) if not rawequal(getmetatable(lo),lt) or pcall(setmetatable,lo,{{}})~=false then {poi_v}() end "
+        f"local isum=0 local iobj=setmetatable({{10,20,30}},{{__iter=function(self) local i=0 return function() i+=1 if self[i] then return i,self[i]*2 end end end}}) "
+        f"for k,v in iobj do isum+=k+v end if isum~=126 then {poi_v}() end "
+        f"local dobj=setmetatable({{v=47}},{{__idiv=function(a,b) return math.floor(a.v/b)*10+(a.v%b) end,__concat=function(a,b) return tostring(a.v)..':'..tostring(b) end}}) "
+        f"local dres=dobj//5 local cres=dobj..'ok' if dres~=92 or cres~='47:ok' then {poi_v}() end {mix_v}(dres) {mixs_v}(cres) "
+        f"local np=newproxy(true) local mt=getmetatable(np) mt.__len=function() return 73 end mt.__call=function(_,x) return x*3+1 end mt.__index=function(_,k) return k..'_ok' end mt.__metatable='np_lock' "
+        f"local nplen=#np local npcall=np(14) if type(np)~='userdata' or typeof(np)~='userdata' or nplen~=73 or npcall~=43 or np.probe~='probe_ok' or getmetatable(np)~='np_lock' then {poi_v}() end "
+        f"{mix_v}(nplen) {mix_v}(npcall) "
+        f"local iym=coroutine.isyieldable() local iyp pcall(function() iyp=coroutine.isyieldable() end) local iyx xpcall(function() iyx=coroutine.isyieldable() end,function() end) "
+        f"if not iym or not iyp or not iyx then {poi_v}() end "
+        f"local mco=coroutine.running() local nst local cob=coroutine.create(function() nst=coroutine.status(mco) end) coroutine.resume(cob) "
+        f"if nst~='normal' or coroutine.status(cob)~='dead' then {poi_v}() end "
+        f"local fhit=0 local cofin=coroutine.create(function() coroutine.yield('step1') return 'done' end) coroutine.finally(cofin,function() fhit+=1 end) "
+        f"local okcf,vcf=coroutine.resume(cofin) if not okcf or vcf~='step1' or fhit~=0 then {poi_v}() end coroutine.close(cofin) if fhit~=1 or coroutine.status(cofin)~='dead' then {poi_v}() end "
+        f"local ccat local cocat=coroutine.create(function() debug.setmemorycategory({cat_s}) ccat=debug.getmemorycategory() end) coroutine.resume(cocat) "
+        f"if ccat~={cat_s} or debug.getmemorycategory()=={cat_s} then {poi_v}() end "
+        f"local sseq='' local th=task.spawn(function() sseq..='S' end) sseq..='M' if sseq~='SM' or type(th)~='thread' or typeof(th)~='thread' then {poi_v}() end task.cancel(th) "
+        f"local dseq='' local thd=task.defer(function() dseq..='D' end) dseq..='M' if dseq~='M' or typeof(thd)~='thread' then {poi_v}() end task.cancel(thd) "
+        f"{pc_v}=bit32.bxor({a1_v},0xBD26915A) "
+        f"elseif {pc_v}==0xA4026F55 then "
+        f"if {msk_v}~=255 or {stp_v}~=9 or {tamp_v} or {a1_v}~=0xCA1ED0DC or {a2_v}~=0xB2B68720 then {poi_v}() end {dn_v}=true "
+        f"elseif {pc_v}==0x2F8B5D14 then {msk_v}=bit32.bor({msk_v},4) "
+        f"local b=buffer.create(8) if typeof(b)~='buffer' or getmetatable(b)~=nil then {poi_v}() end buffer.writef64(b,0,math.pi) "
+        f"local lo32=buffer.readu32(b,0) local hi32=buffer.readu32(b,4) if lo32~=0x54442D18 or hi32~=0x400921FB then {poi_v}() end "
+        f"buffer.copy(b,1,b,0,4) local ov32=buffer.readu32(b,1) if ov32~=0x54442D18 then {poi_v}() end "
+        f"local b4=buffer.create(4) buffer.writeu8(b4,0,0xFF) buffer.writeu16(b4,2,0x8001) local i8v=buffer.readi8(b4,0) local i16v=buffer.readi16(b4,2) if i8v~=-1 or i16v~=-32767 then {poi_v}() end "
+        f"local bb=buffer.create(4) buffer.writebits(bb,0,5,19) buffer.writebits(bb,5,7,85) local b1=buffer.readbits(bb,0,5) local b2=buffer.readbits(bb,5,7) if b1~=19 or b2~=85 then {poi_v}() end "
+        f"{mix_v}(lo32) {mix_v}(hi32) {mix_v}(ov32) {mix_v}(i8v) {mix_v}(i16v) {mix_v}(b1) {mix_v}(b2) "
+        f"local sp1=string.pack('<I4f',0xDEADBEEF,3.25) local pu,pf=string.unpack('<I4f',sp1) local sp2=string.pack('>i4c3z',-123456,'XYZ','hi') local s1,s2,s3=string.unpack('>i4c3z',sp2) "
+        f"if pu~=0xDEADBEEF or pf~=3.25 or s1~=-123456 or s2~='XYZ' or s3~='hi' or string.packsize('>i4c3')~=7 then {poi_v}() end "
+        f"{mix_v}(pu) {mix_v}(math.round(pf*100)) {mix_v}(s1) {mixs_v}(s2..s3) {mix_v}(string.packsize('>i4c3')) "
+        f"local nfc=utf8.nfcnormalize('Cafe\\204\\129') local nfd=utf8.nfdnormalize('Caf\\195\\169') "
+        f"if #nfc~=5 or string.byte(nfc,4)~=0xC3 or string.byte(nfc,5)~=0xA9 or #nfd~=6 or string.byte(nfd,5)~=0xCC or string.byte(nfd,6)~=0x81 then {poi_v}() end "
+        f"local gc=0 for _ in utf8.graphemes('a\\204\\129b') do gc+=1 end local ulen,ubad=utf8.len('abc\\255def') if gc~=2 or ulen~=nil or ubad~=4 then {poi_v}() end "
+        f"{mixs_v}(nfc) {mixs_v}(nfd) {mix_v}(gc) {pc_v}=bit32.bxor({a1_v},0xACBDD331) "
+        f"elseif {pc_v}==0xE042B689 then {msk_v}=bit32.bor({msk_v},32) "
+        f"local cf=CFrame.fromAxisAngle(Vector3.new(1,2,3).Unit,1.25) local comps={{cf:GetComponents()}} local c4=math.round(comps[4]*100000) local c9=math.round(comps[9]*100000) "
+        f"if #comps~=12 or c4~=36423 or c9~=3981 then {poi_v}() end "
+        f"local cfe=CFrame.fromEulerAngles(0.5,1.0,-0.25,Enum.RotationOrder.YXZ) local rx,ry,rz=cfe:ToEulerAngles(Enum.RotationOrder.YXZ) local erx=math.round(rx*10000) local ery=math.round(ry*10000) local erz=math.round(rz*10000) "
+        f"if erx~=5000 or ery~=10000 or erz~=-2500 then {poi_v}() end "
+        f"local look=CFrame.lookAt(Vector3.new(0,0,0),Vector3.new(3,0,4)) if math.round(look.LookVector.X*10000)~=6000 or math.round(look.LookVector.Z*10000)~=8000 then {poi_v}() end "
+        f"{mix_v}(c4) {mix_v}(c9) {mix_v}(erx) {mix_v}(ery) {mix_v}(erz) "
+        f"local c3=Color3.fromRGB(255,128,0) local h,s,val=c3:ToHSV() local hh=math.round(h*1000) local ss=math.round(s*1000) local vv=math.round(val*1000) "
+        f"local chsv=Color3.fromHSV(0.6,0.8,0.9) local hr=math.round(chsv.R*100000) local hg=math.round(chsv.G*100000) local hb=math.round(chsv.B*100000) "
+        f"local hex=Color3.fromHex('#FF8020'):ToHex() local bc=BrickColor.new('Bright red').Number "
+        f"if hh~=84 or ss~=1000 or vv~=1000 or hr~=18000 or hg~=46800 or hb~=90000 or hex~='ff8020' or bc~=21 then {poi_v}() end "
+        f"{mix_v}(hh) {mix_v}(ss) {mix_v}(vv) {mix_v}(hr) {mix_v}(hg) {mix_v}(hb) {mixs_v}(hex) {mix_v}(bc) "
+        f"local ts=game:GetService({twn_svc_s}) local te=math.round(ts:GetValue(0.37,Enum.EasingStyle.Elastic,Enum.EasingDirection.Out)*1000000) local tb=math.round(ts:GetValue(0.42,Enum.EasingStyle.Bounce,Enum.EasingDirection.InOut)*1000000) local tk=math.round(ts:GetValue(0.25,Enum.EasingStyle.Back,Enum.EasingDirection.In)*1000000) "
+        f"if te~=977375 or tb~=403200 or tk~=-64137 then {poi_v}() end {mix_v}(te) {mix_v}(tb) {mix_v}(tk) "
+        f"local pp=PhysicalProperties.new(Enum.Material.Granite) local pd=math.round(pp.Density*10000) local pf=math.round(pp.Friction*10000) local pe=math.round(pp.Elasticity*10000) "
+        f"if pd~=26910 or pf~=4000 or pe~=2000 then {poi_v}() end {mix_v}(pd) {mix_v}(pf) {mix_v}(pe) "
+        f"local dt=DateTime.fromUnixTimestamp(1700000000) local iso=dt:ToIsoDate() local utc=dt:ToUniversalTime() "
+        f"if iso~='2023-11-14T22:13:20Z' or utc.Year~=2023 or utc.Month~=11 or utc.Day~=14 or utc.Hour~=22 then {poi_v}() end "
+        f"{mixs_v}(iso) {mix_v}(utc.Year*10000+utc.Month*100+utc.Day) "
+        f"local ud=UDim2.new(0.25,10,0.5,-20):Lerp(UDim2.new(0.75,30,1.0,20),0.5) local rect=Rect.new(10,20,50,80) local ray=Ray.new(Vector3.new(0,0,0),Vector3.new(0,10,0)) local reg=Region3.new(Vector3.new(-2,0,1),Vector3.new(4,8,7)) local fnt=Font.fromEnum(Enum.Font.GothamBold) "
+        f"if ud.X.Scale~=0.5 or ud.X.Offset~=20 or rect.Width~=40 or ray:Distance(Vector3.new(3,5,4))~=5 or reg.Size~=Vector3.new(6,8,6) or typeof(fnt)~='Font' or fnt.Weight.Name~='Bold' then {poi_v}() end "
+        f"{pc_v}=bit32.bxor({a1_v},0x7241304E) "
+        f"else {poi_v}() end end end "
+    )
+    return code
+
+
+def build_anti_tamper(seeds, rng, var_k, encode_fn, detect_var=None, level="full", version="v3", target="luau"):
     if version == "v1":
         return build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=detect_var, level=level)
+    if version == "v3":
+        return build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=detect_var, target=target, level=level)
     return build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=detect_var, target=target, level=level)
 
 

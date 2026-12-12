@@ -214,7 +214,7 @@ class Obfuscator:
         )
         return expr
 
-    def obfuscate(self, force_vm=False, force_fold=False, anti_tamper_level="full", hide_vm_source=False, at_version="v2", at_target="luau", cff_mode="full", no_hmac=False):
+    def obfuscate(self, force_vm=False, force_fold=False, anti_tamper_level="full", hide_vm_source=False, at_version="v3", at_target="luau", cff_mode="full", no_hmac=False):
         source = self.source
         rng = self.rng
 
