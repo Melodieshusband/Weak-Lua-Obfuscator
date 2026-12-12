@@ -3,7 +3,7 @@ import string
 import secrets
 from crypto import CHACHA_CONST, CHACHA_ROUNDS, MASK32
 
-WEAK_VERSION = "2.4"
+WEAK_VERSION = "2.5"
 WEAK_REPO_URL = "https://github.com/Melodieshusband/Weak-Lua-Obfuscator"
 
 _used_names = set()
