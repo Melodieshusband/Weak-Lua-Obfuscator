@@ -2037,7 +2037,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
     idchk_v = N(); p_idfn = N(); p_idok1 = N(); p_idsrc = N(); p_idok2 = N(); p_idups = N(); p_idok3 = N(); p_idisl = N(); p_idok4 = N(); p_idisf = N()
     detect_taint = f"{detect_var}=true " if detect_var else ""
     p_objv = N(); p_mkey = N(); p_rawc = N(); p_multi = N(); p_mfn = N()
-    p_cp = N(); p_childubox = N(); p_ud = N(); p_itf = N(); p_stt = N(); p_ctl = N()
+    p_cp = N(); p_childubox = N(); p_ud = N(); p_itf = N(); p_stt = N(); p_ctl = N(); p_r1 = N(); p_r2 = N()
     p_rbb = N(); p_getreg = N(); p_setreg = N(); p_boxreg = N(); p_proto = N()
     p_vtop = N()
     p_lim = N(); p_st = N()
@@ -2443,9 +2443,11 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         elif op_name == "TFOR_CALL":
             body = (
                 f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
-                f"local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
+                f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
+                f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
+                f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
                 f"for {p_jj}=1,{p_c2} do {p_setreg}({p_a2}+2+{p_jj},{p_res}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+2,{p_res}[1]) "
+                f"{p_setreg}({p_a2}+2,{p_res}[1]) end "
             )
         elif op_name == "TFOR_LOOP":
             body = f"if {p_getreg}({p_a2})==nil then {p_pc}={p_b2}+1 end "
@@ -2881,7 +2883,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
     idchk_v = N(); p_idfn = N(); p_idok1 = N(); p_idsrc = N(); p_idok2 = N(); p_idups = N(); p_idok3 = N(); p_idisl = N(); p_idok4 = N(); p_idisf = N()
     detect_taint = f"{detect_var}=true " if detect_var else ""
     p_objv = N(); p_mkey = N(); p_rawc = N(); p_multi = N(); p_mfn = N()
-    p_cp = N(); p_childubox = N(); p_ud = N(); p_itf = N(); p_stt = N(); p_ctl = N()
+    p_cp = N(); p_childubox = N(); p_ud = N(); p_itf = N(); p_stt = N(); p_ctl = N(); p_r1 = N(); p_r2 = N()
     p_rbb = N(); p_getreg = N(); p_setreg = N(); p_boxreg = N(); p_proto = N()
     p_vtop = N()
     p_lim = N(); p_st = N()
@@ -3187,9 +3189,11 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         elif op_name == "TFOR_CALL":
             body = (
                 f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
-                f"local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
+                f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
+                f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
+                f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
                 f"for {p_jj}=1,{p_c2} do {p_setreg}({p_a2}+2+{p_jj},{p_res}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+2,{p_res}[1]) "
+                f"{p_setreg}({p_a2}+2,{p_res}[1]) end "
             )
         elif op_name == "TFOR_LOOP":
             body = f"if {p_getreg}({p_a2})==nil then {p_pc}={p_b2}+1 end "
@@ -3629,9 +3633,11 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {p_setreg}({p_a2}+3,{p_iv}) {p_pc}={p_b2}+1 end "
         f"elseif {O('TFOR_CALL')} then "
         f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
-        f"local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
+        f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
+        f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
+        f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
         f"for {p_jj}=1,{p_c2} do {p_setreg}({p_a2}+2+{p_jj},{p_res}[{p_jj}]) end "
-        f"{p_setreg}({p_a2}+2,{p_res}[1]) "
+        f"{p_setreg}({p_a2}+2,{p_res}[1]) end "
         f"elseif {O('TFOR_LOOP')} then "
         f"if {p_getreg}({p_a2})==nil then {p_pc}={p_b2}+1 end "
         f"elseif {O('CLOSE_UPVAL')} then "
@@ -3688,7 +3694,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
     idchk_v = N(); p_idfn = N(); p_idok1 = N(); p_idsrc = N(); p_idok2 = N(); p_idups = N(); p_idok3 = N(); p_idisl = N(); p_idok4 = N(); p_idisf = N()
     detect_taint = f"{detect_var}=true " if detect_var else ""
     p_objv = N(); p_mkey = N(); p_rawc = N(); p_multi = N(); p_mfn = N()
-    p_cp = N(); p_childubox = N(); p_ud = N(); p_itf = N(); p_stt = N(); p_ctl = N()
+    p_cp = N(); p_childubox = N(); p_ud = N(); p_itf = N(); p_stt = N(); p_ctl = N(); p_r1 = N(); p_r2 = N()
     p_rbb = N(); p_getreg = N(); p_setreg = N(); p_boxreg = N(); p_proto = N()
     p_vtop = N()
     p_lim = N(); p_st = N()
@@ -3994,9 +4000,11 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         elif op_name == "TFOR_CALL":
             body = (
                 f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
-                f"local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
+                f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
+                f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
+                f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
                 f"for {p_jj}=1,{p_c2} do {p_setreg}({p_a2}+2+{p_jj},{p_res}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+2,{p_res}[1]) "
+                f"{p_setreg}({p_a2}+2,{p_res}[1]) end "
             )
         elif op_name == "TFOR_LOOP":
             body = f"if {p_getreg}({p_a2})==nil then {p_pc}={p_b2}+1 end "
@@ -4358,9 +4366,11 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {p_setreg}({p_a2}+3,{p_iv}) {p_pc}={p_b2}+1 end "
         f"elseif {O('TFOR_CALL')} then "
         f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
-        f"local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
+        f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
+        f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
+        f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
         f"for {p_jj}=1,{p_c2} do {p_setreg}({p_a2}+2+{p_jj},{p_res}[{p_jj}]) end "
-        f"{p_setreg}({p_a2}+2,{p_res}[1]) "
+        f"{p_setreg}({p_a2}+2,{p_res}[1]) end "
         f"elseif {O('TFOR_LOOP')} then "
         f"if {p_getreg}({p_a2})==nil then {p_pc}={p_b2}+1 end "
         f"elseif {O('CLOSE_UPVAL')} then "
