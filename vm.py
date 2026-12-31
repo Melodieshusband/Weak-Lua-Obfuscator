@@ -472,6 +472,28 @@ class Compiler:
             self.emit(OP_LOAD_CONST, dst, self.K(node['value']))
         elif t == 'nil':
             self.emit(OP_LOAD_CONST, dst, self.K(None))
+        elif t == 'if_expr':
+            cond_r = self.scope.reg_counter[0]
+            self.scope.reg_counter[0] = cond_r + 1
+            self._expr(node['cond'], cond_r)
+            jf = self.emit(OP_JUMP_FALSE, cond_r, 0)
+            self.scope.reg_counter[0] = cond_r
+            self._expr(node['then'], dst)
+            end_jumps = [self.emit(OP_JUMP, 0)]
+            self.patch(jf, b=self.pc())
+            for ec, ee in node.get('elseif', []):
+                cr = self.scope.reg_counter[0]
+                self.scope.reg_counter[0] = cr + 1
+                self._expr(ec, cr)
+                jf2 = self.emit(OP_JUMP_FALSE, cr, 0)
+                self.scope.reg_counter[0] = cr
+                self._expr(ee, dst)
+                end_jumps.append(self.emit(OP_JUMP, 0))
+                self.patch(jf2, b=self.pc())
+            self._expr(node['else'], dst)
+            end_pc = self.pc()
+            for j in end_jumps:
+                self.patch(j, a=end_pc)
         elif t == 'vararg':
             self.emit(OP_VARARG, dst, 1)
         elif t == 'var':
@@ -826,6 +848,26 @@ class Compiler:
             targets = node['targets']
             values = node['values']
             tmp_base = self.scope.reg_counter[0]
+            lhs_regs = []
+            for tgt in targets:
+                tt = tgt['type']
+                if tt == 'index':
+                    obj_r = self.scope.reg_counter[0]
+                    key_r = obj_r + 1
+                    self.scope.reg_counter[0] = obj_r + 2
+                    self._expr(tgt['obj'], obj_r)
+                    self._expr(tgt['key'], key_r)
+                    self.scope.reg_counter[0] = obj_r + 2
+                    lhs_regs.append((obj_r, key_r))
+                elif tt == 'field':
+                    obj_r = self.scope.reg_counter[0]
+                    self.scope.reg_counter[0] = obj_r + 1
+                    self._expr(tgt['obj'], obj_r)
+                    self.scope.reg_counter[0] = obj_r + 1
+                    lhs_regs.append((obj_r,))
+                else:
+                    lhs_regs.append(None)
+
             nvalues = len(values)
             ntargets = len(targets)
             tmps = []
@@ -847,16 +889,16 @@ class Compiler:
                         self._expr(v, tr)
                     tmps.append(tr)
 
-            val_base = self.scope.reg_counter[0]
+            nil_r = None
             for i, tgt in enumerate(targets):
-                src = tmps[i] if i < len(tmps) else None
-                val_r = val_base + i
-                if src is not None:
-                    self.scope.reg_counter[0] = val_r + 1
-                    self.emit(OP_MOVE, val_r, src)
+                if i < len(tmps):
+                    val_r = tmps[i]
                 else:
-                    self.scope.reg_counter[0] = val_r + 1
-                    self.emit(OP_LOAD_CONST, val_r, self.K(None))
+                    if nil_r is None:
+                        nil_r = self.scope.reg_counter[0]
+                        self.scope.reg_counter[0] = nil_r + 1
+                        self.emit(OP_LOAD_CONST, nil_r, self.K(None))
+                    val_r = nil_r
 
                 tt = tgt['type']
                 if tt == 'var':
@@ -868,18 +910,11 @@ class Compiler:
                     elif r[0] == 'upval':
                         self.emit(OP_SET_UPVAL, r[1], val_r)
                 elif tt == 'index':
-                    tr2 = self.scope.reg_counter[0]
-                    self.scope.reg_counter[0] += 2
-                    self._expr(tgt['obj'], tr2)
-                    self._expr(tgt['key'], tr2 + 1)
-                    self.emit(OP_SET_TABLE, tr2, tr2 + 1, val_r)
-                    self.scope.reg_counter[0] = val_r + 1
+                    obj_r, key_r = lhs_regs[i]
+                    self.emit(OP_SET_TABLE, obj_r, key_r, val_r)
                 elif tt == 'field':
-                    tr2 = self.scope.reg_counter[0]
-                    self.scope.reg_counter[0] += 1
-                    self._expr(tgt['obj'], tr2)
-                    self.emit(OP_SET_FIELD, tr2, self.K(tgt['name']), val_r)
-                    self.scope.reg_counter[0] = val_r + 1
+                    obj_r = lhs_regs[i][0]
+                    self.emit(OP_SET_FIELD, obj_r, self.K(tgt['name']), val_r)
 
             self.scope.reg_counter[0] = tmp_base
 
@@ -1515,6 +1550,27 @@ class Parser:
                 self.consume()
                 return {'type': 'continue'}
 
+        if tok[0] == 'NAME' and tok[1] == 'export' and self.peek(1)[0] == 'NAME' and self.peek(1)[1] == 'type' and self.peek(2)[0] == 'NAME':
+            self.consume()
+            self.consume()
+            self.consume('NAME')
+            if self.check('OP', '<'):
+                self._skip_angle()
+            self.consume('OP', '=')
+            self._skip_type()
+            self.match('SEMI')
+            return None
+
+        if tok[0] == 'NAME' and tok[1] == 'type' and self.peek(1)[0] == 'NAME':
+            self.consume()
+            self.consume('NAME')
+            if self.check('OP', '<'):
+                self._skip_angle()
+            self.consume('OP', '=')
+            self._skip_type()
+            self.match('SEMI')
+            return None
+
         return self.parse_expr_stmt()
 
     def parse_local(self):
@@ -1522,7 +1578,11 @@ class Parser:
         if self.check('KW', 'function'):
             self.consume('KW', 'function')
             name = self.consume('NAME')[1]
+            if self.check('OP', '<'):
+                self._skip_angle()
             params, is_vararg = self.parse_params()
+            if self.match('COLON'):
+                self._skip_type()
             body = self.parse_block()
             self.consume('KW', 'end')
             return {'type': 'local_function', 'name': name, 'params': params,
@@ -1532,6 +1592,8 @@ class Parser:
             if self.match('OP', '<'):
                 self.consume('NAME')
                 self.consume('OP', '>')
+            if self.match('COLON'):
+                self._skip_type()
             return n
         names = [parse_local_name()]
         while self.match('COMMA'):
@@ -1587,6 +1649,8 @@ class Parser:
     def parse_for(self):
         self.consume('KW', 'for')
         name = self.consume('NAME')[1]
+        if self.match('COLON'):
+            self._skip_type()
         if self.match('OP', '='):
             start = self.parse_expr()
             self.consume('COMMA')
@@ -1602,7 +1666,10 @@ class Parser:
         else:
             vars_ = [name]
             while self.match('COMMA'):
-                vars_.append(self.consume('NAME')[1])
+                vn = self.consume('NAME')[1]
+                if self.match('COLON'):
+                    self._skip_type()
+                vars_.append(vn)
             self.consume('KW', 'in')
             iters = self.parse_expr_list()
             self.consume('KW', 'do')
@@ -1627,7 +1694,11 @@ class Parser:
             self.consume()
             target.append(self.consume('NAME')[1])
             is_method = True
+        if self.check('OP', '<'):
+            self._skip_angle()
         params, is_vararg = self.parse_params()
+        if self.match('COLON'):
+            self._skip_type()
         if is_method:
             params = ['self'] + params
         body = self.parse_block()
@@ -1643,13 +1714,100 @@ class Parser:
             while True:
                 if self.check('OP', '...'):
                     self.consume()
+                    if self.match('COLON'):
+                        self._skip_type()
                     is_vararg = True
                     break
                 params.append(self.consume('NAME')[1])
+                if self.match('COLON'):
+                    self._skip_type()
                 if not self.match('COMMA'):
                     break
         self.consume('RPAREN')
         return params, is_vararg
+
+    def _skip_angle(self):
+        self.consume('OP', '<')
+        depth = 1
+        while depth > 0 and self.peek()[0] != 'EOF':
+            tok = self.consume()
+            if tok[0] == 'OP' and tok[1] == '<':
+                depth += 1
+            elif tok[0] == 'OP' and tok[1] == '>':
+                depth -= 1
+            elif tok[0] == 'OP' and tok[1] == '>>':
+                depth -= 2
+            elif tok[0] == 'LPAREN':
+                d = 1
+                while d > 0 and self.peek()[0] != 'EOF':
+                    t2 = self.consume()
+                    if t2[0] == 'LPAREN':
+                        d += 1
+                    elif t2[0] == 'RPAREN':
+                        d -= 1
+            elif tok[0] == 'LBRACE':
+                d = 1
+                while d > 0 and self.peek()[0] != 'EOF':
+                    t2 = self.consume()
+                    if t2[0] == 'LBRACE':
+                        d += 1
+                    elif t2[0] == 'RBRACE':
+                        d -= 1
+
+    def _skip_balanced(self, open_t, close_t):
+        self.consume(open_t)
+        depth = 1
+        while depth > 0 and self.peek()[0] != 'EOF':
+            tok = self.consume()
+            if tok[0] == open_t:
+                depth += 1
+            elif tok[0] == close_t:
+                depth -= 1
+
+    def _skip_type(self):
+        if self.check('OP', '|') or self.check('OP', '&'):
+            self.consume()
+        self._skip_simple_type()
+        while self.check('OP', '|') or self.check('OP', '&'):
+            self.consume()
+            self._skip_simple_type()
+
+    def _skip_simple_type(self):
+        tok = self.peek()
+        if tok[0] == 'NAME' and tok[1] == 'typeof' and self.peek(1)[0] == 'LPAREN':
+            self.consume()
+            self._skip_balanced('LPAREN', 'RPAREN')
+        elif tok[0] == 'OP' and tok[1] == '<':
+            self._skip_angle()
+            self._skip_balanced('LPAREN', 'RPAREN')
+            if self.match('OP', '->'):
+                self._skip_type()
+                return
+        elif tok[0] == 'LPAREN':
+            self._skip_balanced('LPAREN', 'RPAREN')
+            if self.match('OP', '->'):
+                self._skip_type()
+                return
+        elif tok[0] == 'LBRACE':
+            self._skip_balanced('LBRACE', 'RBRACE')
+        elif tok[0] == 'KW' and tok[1] in ('nil', 'true', 'false'):
+            self.consume()
+        elif tok[0] == 'STRING':
+            self.consume()
+        elif tok[0] == 'OP' and tok[1] == '...':
+            self.consume()
+            self._skip_simple_type()
+            return
+        elif tok[0] == 'NAME':
+            self.consume()
+            while self.check('OP', '.'):
+                self.consume()
+                self.consume('NAME')
+            if self.check('OP', '<'):
+                self._skip_angle()
+        else:
+            raise SyntaxError(f"Unexpected token in type annotation: {tok}")
+        self.match('OP', '?')
 
     COMPOUND_OPS = {
         '+=': '+', '-=': '-', '*=': '*', '/=': '/',
@@ -1812,6 +1970,9 @@ class Parser:
             elif self.check('LPAREN') or self.check('LBRACE') or self.check('STRING'):
                 args = self.parse_call_args()
                 expr = {'type': 'call', 'fn': expr, 'args': args}
+            elif self.check('OP', '::'):
+                self.consume()
+                self._skip_type()
             else:
                 break
         return expr
@@ -1871,9 +2032,29 @@ class Parser:
             return expr
         if tok[0] == 'LBRACE':
             return self.parse_table_ctor()
+        if tok[0] == 'KW' and tok[1] == 'if':
+            self.consume('KW', 'if')
+            cond = self.parse_expr()
+            self.consume('KW', 'then')
+            then_expr = self.parse_expr()
+            elseifs = []
+            while self.check('KW', 'elseif'):
+                self.consume()
+                ec = self.parse_expr()
+                self.consume('KW', 'then')
+                ee = self.parse_expr()
+                elseifs.append((ec, ee))
+            self.consume('KW', 'else')
+            else_expr = self.parse_expr()
+            return {'type': 'if_expr', 'cond': cond, 'then': then_expr,
+                    'elseif': elseifs, 'else': else_expr}
         if tok[0] == 'KW' and tok[1] == 'function':
             self.consume()
+            if self.check('OP', '<'):
+                self._skip_angle()
             params, is_vararg = self.parse_params()
+            if self.match('COLON'):
+                self._skip_type()
             body = self.parse_block()
             self.consume('KW', 'end')
             return {'type': 'function', 'params': params, 'body': body, 'is_vararg': is_vararg}
@@ -2478,7 +2659,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         elif op_name == "TFOR_CALL":
             body = (
                 f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
-        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end end "
+        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) elseif type({p_itf})=='table' then {p_itf},{p_stt},{p_ctl}=next,{p_itf},nil end {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end "
                 f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
                 f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
                 f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
@@ -3199,7 +3380,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         elif op_name == "TFOR_CALL":
             body = (
                 f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
-        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end end "
+        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) elseif type({p_itf})=='table' then {p_itf},{p_stt},{p_ctl}=next,{p_itf},nil end {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end "
                 f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
                 f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
                 f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
@@ -3618,7 +3799,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {p_setreg}({p_a2}+3,{p_iv}) {p_pc}={p_b2}+1 end "
         f"elseif {O('TFOR_CALL')} then "
         f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
-        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end end "
+        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) elseif type({p_itf})=='table' then {p_itf},{p_stt},{p_ctl}=next,{p_itf},nil end {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end "
         f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
         f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
         f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
@@ -3986,7 +4167,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         elif op_name == "TFOR_CALL":
             body = (
                 f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
-        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end end "
+        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) elseif type({p_itf})=='table' then {p_itf},{p_stt},{p_ctl}=next,{p_itf},nil end {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end "
                 f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
                 f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
                 f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
@@ -4327,7 +4508,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {p_setreg}({p_a2}+3,{p_iv}) {p_pc}={p_b2}+1 end "
         f"elseif {O('TFOR_CALL')} then "
         f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
-        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end end "
+        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) elseif type({p_itf})=='table' then {p_itf},{p_stt},{p_ctl}=next,{p_itf},nil end {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end "
         f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
         f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
         f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
