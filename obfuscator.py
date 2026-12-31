@@ -254,7 +254,7 @@ class Obfuscator:
         if force_fold or native_mode:
             use_vm = False
         else:
-            bytecode_result = try_compile_vm(source, rng=rng, target=at_target, cff_mode=cff_mode)
+            bytecode_result = try_compile_vm(source, rng=rng, target=at_target, cff_mode=cff_mode, fast_vm=fast_vm)
             if bytecode_result is not None:
                 bytecode, opmap, bc_format = bytecode_result
                 use_vm = True
@@ -396,7 +396,7 @@ class Obfuscator:
                     at_src = f"local {at_k_param}=... local {at_det_param}=false local {at_in_binding[0]},{at_in_binding[1]}=0,0 {at_raw} return {at_in_binding[0]},{at_in_binding[1]},{at_det_param}"
                 else:
                     at_src = f"local {at_k_param}=... local {at_det_param}=false {at_raw} return {at_det_param}"
-                at_bc_res = try_compile_vm(at_src, rng=rng, target=at_target, cff_mode=cff_mode)
+                at_bc_res = try_compile_vm(at_src, rng=rng, target=at_target, cff_mode=cff_mode, fast_vm=fast_vm)
                 if at_bc_res is not None:
                     at_bc, at_opmap, at_fmt = at_bc_res
                     at_data_expr = self.build_vm_data_expr(at_bc, prims, at_binding=None, at_meta=None)

@@ -19,6 +19,7 @@ def _build_melodie_trap(proto, opmap, reg_base=0):
 
 JUMP_A_OPS = {'JUMP'}
 JUMP_B_OPS = {'JUMP_FALSE', 'JUMP_TRUE', 'JUMP_FALSE_NK', 'JUMP_TRUE_NK',
+              'JFALSE_EQ_K', 'JFALSE_NE_K', 'JFALSE_LT_K', 'JFALSE_LE_K', 'JFALSE_GT_K', 'JFALSE_GE_K',
               'FOR_PREP', 'FOR_LOOP', 'TFOR_LOOP'}
 TERMINATOR_OPS = {'JUMP', 'RETURN', 'RETURN_NONE'}
 
@@ -40,6 +41,7 @@ ARITY_AB2C = {
     'EQ', 'NE', 'LT', 'LE', 'GT', 'GE',
     'ADD_K', 'SUB_K', 'MUL_K', 'DIV_K', 'MOD_K',
     'EQ_K', 'NE_K', 'LT_K', 'LE_K', 'GT_K', 'GE_K',
+    'JFALSE_EQ_K', 'JFALSE_NE_K', 'JFALSE_LT_K', 'JFALSE_LE_K', 'JFALSE_GT_K', 'JFALSE_GE_K',
     'CALL', 'CALL_METHOD',
     'TFOR_CALL',
 }
@@ -225,7 +227,10 @@ def _flatten_proto(proto, rng, rev_opmap, opmap):
     proto.instructions = new_instructions
 
 
-FULL_COND_JUMPS = {'JUMP_FALSE', 'JUMP_TRUE', 'JUMP_FALSE_NK', 'JUMP_TRUE_NK'}
+FULL_COND_JUMPS = {
+    'JUMP_FALSE', 'JUMP_TRUE', 'JUMP_FALSE_NK', 'JUMP_TRUE_NK',
+    'JFALSE_EQ_K', 'JFALSE_NE_K', 'JFALSE_LT_K', 'JFALSE_LE_K', 'JFALSE_GT_K', 'JFALSE_GE_K',
+}
 FULL_LOOP_BRANCHES = {'FOR_PREP', 'FOR_LOOP', 'TFOR_LOOP'}
 FULL_RETURNS = {'RETURN', 'RETURN_NONE'}
 FULL_TERMINATORS = {'JUMP'} | FULL_COND_JUMPS | FULL_LOOP_BRANCHES | FULL_RETURNS
@@ -233,12 +238,12 @@ FULL_TERMINATORS = {'JUMP'} | FULL_COND_JUMPS | FULL_LOOP_BRANCHES | FULL_RETURN
 FULL_JUNK_BINOPS = ('ADD', 'SUB', 'MUL', 'BAND', 'BOR', 'BXOR')
 
 
-def flatten_bytecode_full(proto, rng, opmap, target='luau'):
+def flatten_bytecode_full(proto, rng, opmap, target='luau', skip_loops=False):
     rev_opmap = build_rev_opmap(opmap)
-    _flatten_proto_full(proto, rng, rev_opmap, opmap, target)
+    _flatten_proto_full(proto, rng, rev_opmap, opmap, target, skip_loops=skip_loops)
 
 
-def _split_blocks_full(instructions, rev_opmap):
+def _split_blocks_full(instructions, rev_opmap, skip_loops=False):
     n = len(instructions)
     if n == 0:
         return []
@@ -258,6 +263,34 @@ def _split_blocks_full(instructions, rev_opmap):
         elif name in FULL_RETURNS:
             if i + 1 < n:
                 leaders.add(i + 1)
+    if skip_loops:
+        loops = []
+        for i, ins in enumerate(instructions):
+            name = rev_opmap.get(ins.op)
+            if name in ('FOR_LOOP', 'TFOR_LOOP') and ins.b is not None and 0 <= ins.b <= i:
+                loops.append((ins.b, i))
+            elif name == 'JUMP' and ins.a is not None and 0 <= ins.a <= i:
+                loops.append((ins.a, i))
+        for ls, le in loops:
+            clean = True
+            for k in range(ls, le + 1):
+                kn = rev_opmap.get(instructions[k].op)
+                if kn in FULL_RETURNS:
+                    clean = False
+                    break
+                if kn == 'JUMP':
+                    t = instructions[k].a
+                    if t is None or t < ls or t > le + 1:
+                        clean = False
+                        break
+                elif kn in FULL_COND_JUMPS or kn in FULL_LOOP_BRANCHES:
+                    t = instructions[k].b
+                    if t is None or t < ls or t > le + 1:
+                        clean = False
+                        break
+            if clean:
+                for k in range(ls + 1, le + 1):
+                    leaders.discard(k)
     ordered = sorted(x for x in leaders if 0 <= x < n)
     blocks = []
     for idx, start in enumerate(ordered):
@@ -267,16 +300,16 @@ def _split_blocks_full(instructions, rev_opmap):
     return blocks
 
 
-def _flatten_proto_full(proto, rng, rev_opmap, opmap, target='luau'):
+def _flatten_proto_full(proto, rng, rev_opmap, opmap, target='luau', skip_loops=False):
     for child in proto.protos:
-        _flatten_proto_full(child, rng, rev_opmap, opmap, target)
+        _flatten_proto_full(child, rng, rev_opmap, opmap, target, skip_loops=skip_loops)
 
     instructions = proto.instructions
     n = len(instructions)
     if n < 4:
         return
 
-    blocks = _split_blocks_full(instructions, rev_opmap)
+    blocks = _split_blocks_full(instructions, rev_opmap, skip_loops=skip_loops)
     if len(blocks) < 2:
         return
 
@@ -358,8 +391,8 @@ def _flatten_proto_full(proto, rng, rev_opmap, opmap, target='luau'):
         idx = emit('JUMP', 0)
         patch_field(idx, 'a', 'dispatch')
 
-    def branch_to(name, a, label):
-        idx = emit(name, a, 0)
+    def branch_to(name, a, label, c=None):
+        idx = emit(name, a, 0, c)
         patch_field(idx, 'b', label)
 
     def add_scratch_junk(count):
@@ -443,15 +476,43 @@ def _flatten_proto_full(proto, rng, rev_opmap, opmap, target='luau'):
         start, end = blocks[bi]
         last = instructions[end - 1]
         last_name = rev_opmap.get(last.op)
-        body_end = end - 1 if last_name in FULL_TERMINATORS else end
+        is_inner_loop_end = skip_loops and (
+            (last_name in ('FOR_LOOP', 'TFOR_LOOP') and last.b is not None and start <= last.b < end) or
+            (last_name == 'JUMP' and last.a is not None and start <= last.a < end)
+        )
+        body_end = end if is_inner_loop_end else (end - 1 if last_name in FULL_TERMINATORS else end)
 
         if rng.random() < 0.3:
             emit('LOAD_CONST', junk_a, k(rng.randint(1, 0xFFFF)))
             emit('LOAD_CONST', junk_b, k(rng.randint(1, 0xFFFF)))
             add_scratch_junk(rng.randint(1, 2))
 
+        old_to_new = {}
         for i in range(start, body_end):
-            out.append(instructions[i])
+            old_to_new[i] = len(out)
+            ins_i = instructions[i]
+            out.append(Instruction(ins_i.op, ins_i.a, ins_i.b, ins_i.c))
+
+        exit_pc = len(out)
+        for i in range(start, body_end):
+            ni = old_to_new[i]
+            ins_i = out[ni]
+            nm = rev_opmap.get(ins_i.op)
+            if nm == 'JUMP':
+                if ins_i.a in old_to_new:
+                    ins_i.a = old_to_new[ins_i.a]
+                elif ins_i.a == end:
+                    ins_i.a = exit_pc
+            elif nm in FULL_COND_JUMPS or nm in FULL_LOOP_BRANCHES:
+                if ins_i.b in old_to_new:
+                    ins_i.b = old_to_new[ins_i.b]
+                elif ins_i.b == end:
+                    ins_i.b = exit_pc
+
+        if is_inner_loop_end:
+            set_state(sid_for_pc(end))
+            to_dispatch()
+            continue
 
         if last_name in FULL_RETURNS:
             out.append(last)
@@ -464,7 +525,7 @@ def _flatten_proto_full(proto, rng, rev_opmap, opmap, target='luau'):
 
         if last_name in FULL_COND_JUMPS or last_name in FULL_LOOP_BRANCHES:
             alt_label = 'A%d' % bi
-            branch_to(last_name, last.a, alt_label)
+            branch_to(last_name, last.a, alt_label, last.c)
             set_state(sid_for_pc(end))
             to_dispatch()
             mark(alt_label)

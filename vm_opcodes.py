@@ -71,6 +71,12 @@ CANONICAL_OPS = {
     'LE_K':         0x88,
     'GT_K':         0x89,
     'GE_K':         0x8A,
+    'JFALSE_EQ_K':  0x8B,
+    'JFALSE_NE_K':  0x8C,
+    'JFALSE_LT_K':  0x8D,
+    'JFALSE_LE_K':  0x8E,
+    'JFALSE_GT_K':  0x8F,
+    'JFALSE_GE_K':  0x90,
 }
 
 OPCODE_BYTE_RANGE = 240
