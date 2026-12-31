@@ -2591,6 +2591,7 @@ def _synthesize_macros(root_proto, opmap, rng, max_macros=90):
     limit = min(max_macros, avail)
     if limit <= 0:
         return {}
+    limit_pass1 = max(1, limit - 16)
 
     protos = []
     def collect(p):
@@ -2671,7 +2672,7 @@ def _synthesize_macros(root_proto, opmap, rng, max_macros=90):
     macro_defs = {}
     m_idx = 0
     for score, p, start, end, is_ret, cap_regs, items in candidates:
-        if m_idx >= limit:
+        if m_idx >= limit_pass1:
             break
         code = p.instructions
         if is_ret:
@@ -2721,6 +2722,83 @@ def _synthesize_macros(root_proto, opmap, rng, max_macros=90):
             elif nm in jmp_b and ins.b is not None and 0 <= ins.b <= n:
                 ins.b = old_to_new[ins.b]
         p.instructions = new_code
+
+    for p in protos:
+        if m_idx >= limit:
+            break
+        code = p.instructions
+        n = len(code)
+        if n < 3:
+            continue
+        tcounts = {}
+        for ins in code:
+            nm = rev.get(ins.op, '')
+            if nm in jmp_a and ins.a is not None:
+                tcounts[ins.a] = tcounts.get(ins.a, 0) + 1
+            elif nm in jmp_b and ins.b is not None:
+                tcounts[ins.b] = tcounts.get(ins.b, 0) + 1
+        new_code = []
+        old_to_new = [0] * (n + 1)
+        i = 0
+        changed_l = False
+        while i < n:
+            old_to_new[i] = len(new_code)
+            if m_idx < limit and i + 2 < n:
+                i0, i1, i2 = code[i], code[i + 1], code[i + 2]
+                n0 = rev.get(i0.op, '')
+                n1 = next((k for k, v in opmap.items() if k.startswith('MACRO_') and not k.startswith('MACRO_RET_') and v[0] == i1.op), None)
+                n2 = rev.get(i2.op, '')
+                if n0 == 'FOR_PREP' and n1 is not None and n2 == 'FOR_LOOP_1' and i0.a == i2.a and i0.b == i + 3 and i2.b == i + 1 and tcounts.get(i + 1, 0) == 1 and tcounts.get(i + 2, 0) == 0:
+                    body_items, body_live = macro_defs[n1]
+                    loop_live = set(body_live)
+                    for it in body_items:
+                        if it[0] == 'OP':
+                            for rr in _ins_reads(Instruction(opmap.get(it[1], [0])[0], it[2], it[3], it[4])):
+                                loop_live.add(rr)
+                        else:
+                            loop_live.update(range(64))
+                    m_name = f"MACRO_LP_{m_idx}"
+                    m_byte = free_bytes[m_idx]
+                    m_idx += 1
+                    opmap[m_name] = [m_byte]
+                    macro_defs[m_name] = ((('FOR_1', i0.a, body_items, loop_live),), loop_live)
+                    new_code.append(Instruction(m_byte, 0))
+                    old_to_new[i + 1] = len(new_code) - 1
+                    old_to_new[i + 2] = len(new_code) - 1
+                    i += 3
+                    changed_l = True
+                    continue
+                if n0 == 'TFOR_CALL_LOOP' and n1 is not None and n2 == 'JUMP' and i0.c in (1, 2) and i0.b == i + 3 and i2.a == i and tcounts.get(i + 1, 0) == 0 and tcounts.get(i + 2, 0) == 0:
+                    body_items, body_live = macro_defs[n1]
+                    loop_live = set(body_live)
+                    for it in body_items:
+                        if it[0] == 'OP':
+                            for rr in _ins_reads(Instruction(opmap.get(it[1], [0])[0], it[2], it[3], it[4])):
+                                loop_live.add(rr)
+                        else:
+                            loop_live.update(range(64))
+                    m_name = f"MACRO_LP_{m_idx}"
+                    m_byte = free_bytes[m_idx]
+                    m_idx += 1
+                    opmap[m_name] = [m_byte]
+                    macro_defs[m_name] = ((('TFOR', i0.a, i0.c, body_items, loop_live),), loop_live)
+                    new_code.append(Instruction(m_byte, 0))
+                    old_to_new[i + 1] = len(new_code) - 1
+                    old_to_new[i + 2] = len(new_code) - 1
+                    i += 3
+                    changed_l = True
+                    continue
+            new_code.append(code[i])
+            i += 1
+        if changed_l:
+            old_to_new[n] = len(new_code)
+            for ins in new_code:
+                nm = rev.get(ins.op, '')
+                if nm in jmp_a and ins.a is not None and 0 <= ins.a <= n:
+                    ins.a = old_to_new[ins.a]
+                elif nm in jmp_b and ins.b is not None and 0 <= ins.b <= n:
+                    ins.b = old_to_new[ins.b]
+            p.instructions = new_code
 
     return macro_defs
 
@@ -2794,6 +2872,42 @@ def _build_macro_body(macro_entry, G, S, consts_v, ubox_v, env_v, band_v, rshift
             cache[r] = lv
 
         for idx_op, it in enumerate(ops_list):
+            if it[0] == 'FOR_1':
+                _, fa, fbody, flive = it
+                iv_v, lim_v, st_v, loop_v = N(), N(), N(), N()
+                b_str, _ = _emit_flat(fbody, flive, {}, is_top=True)
+                parts.append(
+                    f"local {iv_v}={G(fa)} local {lim_v}={G(f'{fa}+1')} local {st_v}={G(f'{fa}+2')} "
+                    f"if ({st_v}>0 and {iv_v}<={lim_v}) or ({st_v}<0 and {iv_v}>={lim_v}) then "
+                    f"for {loop_v}={iv_v},{lim_v} do {S(f'{fa}+3', loop_v)}{b_str}end end "
+                )
+                cache.clear()
+                continue
+            if it[0] == 'TFOR':
+                _, ta, tc, tbody, tlive = it
+                itf_v, stt_v, ctl_v, r1_v, r2_v, mt_v = N(), N(), N(), N(), N(), N()
+                b_str, _ = _emit_flat(tbody, tlive, {}, is_top=True)
+                parts.append(
+                    f"local {itf_v}={G(ta)} local {stt_v}={G(f'{ta}+1')} local {ctl_v}={G(f'{ta}+2')} "
+                    f"if type({itf_v})~='function' then local {mt_v}=getmetatable({itf_v}) "
+                    f"if type({mt_v})=='table' and type({mt_v}.__iter)=='function' then {itf_v},{stt_v},{ctl_v}={mt_v}.__iter({itf_v}) "
+                    f"elseif type({itf_v})=='table' then {itf_v},{stt_v},{ctl_v}=next,{itf_v},nil end "
+                    f"{S(ta, itf_v)}{S(f'{ta}+1', stt_v)}{S(f'{ta}+2', ctl_v)}end "
+                )
+                if tc == 1:
+                    parts.append(
+                        f"while true do local {r1_v}={itf_v}({stt_v},{ctl_v}) "
+                        f"if {r1_v}==nil then break end {ctl_v}={r1_v} "
+                        f"{S(f'{ta}+3', r1_v)}{b_str}end {S(f'{ta}+2', 'nil')}"
+                    )
+                else:
+                    parts.append(
+                        f"while true do local {r1_v},{r2_v}={itf_v}({stt_v},{ctl_v}) "
+                        f"if {r1_v}==nil then break end {ctl_v}={r1_v} "
+                        f"{S(f'{ta}+4', r2_v)}{S(f'{ta}+3', r1_v)}{b_str}end {S(f'{ta}+2', 'nil')}"
+                    )
+                cache.clear()
+                continue
             if it[0] != 'OP':
                 kind_if = it[0]
                 inm, ia, ic = it[1], it[2], it[3]
