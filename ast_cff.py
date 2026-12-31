@@ -583,7 +583,7 @@ def _collect_and_hoist_vault(chunk, rng, gen_name_fn, nv_var, sv_var):
             reg_str(expr['value'])
             fn_counts[k] = fn_counts.get(k, 0) + loop_w
         elif t == 'FunctionExpr':
-            process_fn_body(expr['body'], len(expr['params']))
+            process_fn_body(expr['body'], len(expr['params']), fn_counts)
         elif t == 'Call':
             scan_expr(expr['fn'], loop_w, fn_counts)
             for a in expr['args']:
@@ -649,11 +649,14 @@ def _collect_and_hoist_vault(chunk, rng, gen_name_fn, nv_var, sv_var):
             elif t == 'Do':
                 scan_stmts(s['body'], loop_w, fn_counts)
             elif t in ('LocalFunction', 'FunctionStmt'):
-                process_fn_body(s['body'], len(s['params']))
+                process_fn_body(s['body'], len(s['params']), fn_counts)
 
     fn_records = []
 
-    def process_fn_body(stmts, nparams):
+    def process_fn_body(stmts, nparams, parent_counts=None):
+        if parent_counts is not None and len(stmts) < 4:
+            scan_stmts(stmts, 4, parent_counts)
+            return
         fn_counts = {}
         scan_stmts(stmts, 1, fn_counts)
         fn_records.append((stmts, nparams, fn_counts))
@@ -684,14 +687,18 @@ def _collect_and_hoist_vault(chunk, rng, gen_name_fn, nv_var, sv_var):
                 if k in hoisted:
                     return N('Name', name=hoisted[k])
                 slot = num_slot[num_map[k[1]]]
-                return N('Paren', expr=N('Index', dot=False, obj=N('Name', name=nv_var), key=N('Number', raw=str(slot))))
+                return N('Call', fn=N('Name', name=nv_var), args=[N('Number', raw=str(slot))])
             return expr
         if t == 'String':
             k = ('S', expr['value'])
             if k in hoisted:
                 return N('Name', name=hoisted[k])
             slot = str_slot[str_map[k[1]]]
-            return N('Paren', expr=N('Index', dot=False, obj=N('Name', name=sv_var), key=N('Number', raw=str(slot))))
+            return N('Call', fn=N('Name', name=sv_var), args=[N('Number', raw=str(slot))])
+        if t == 'FunctionExpr':
+            if len(expr['body']) < 4:
+                rewrite_stmts(expr['body'], hoisted)
+            return expr
         if t == 'Call':
             expr['fn'] = rewrite_expr(expr['fn'], hoisted)
             expr['args'] = [rewrite_expr(a, hoisted) for a in expr['args']]
@@ -751,6 +758,9 @@ def _collect_and_hoist_vault(chunk, rng, gen_name_fn, nv_var, sv_var):
                 rewrite_stmts(s['body'], hoisted)
             elif t == 'Do':
                 rewrite_stmts(s['body'], hoisted)
+            elif t in ('LocalFunction', 'FunctionStmt'):
+                if len(s['body']) < 4:
+                    rewrite_stmts(s['body'], hoisted)
 
     for stmts, nparams, fn_counts in fn_records:
         if not fn_counts:
@@ -770,45 +780,114 @@ def _collect_and_hoist_vault(chunk, rng, gen_name_fn, nv_var, sv_var):
                 h_names.append(lname)
                 if k[0] == 'N':
                     slot = num_slot[num_map[k[1]]]
-                    h_vals.append(N('Index', dot=False, obj=N('Name', name=nv_var), key=N('Number', raw=str(slot))))
+                    h_vals.append(N('Call', fn=N('Name', name=nv_var), args=[N('Number', raw=str(slot))]))
                 else:
                     slot = str_slot[str_map[k[1]]]
-                    h_vals.append(N('Index', dot=False, obj=N('Name', name=sv_var), key=N('Number', raw=str(slot))))
+                    h_vals.append(N('Call', fn=N('Name', name=sv_var), args=[N('Number', raw=str(slot))]))
             stmts.insert(0, N('Local', names=h_names, attribs=[None] * len(h_names), values=h_vals))
 
     return shuf_nums, shuf_strs
 
 
-def _make_poison_loop(ctx, inv_t_var, inv_f_var):
+def _make_true_pred(rng, inv_t_var, inv_f_var, z0_var):
+    kind = rng.randrange(4 if z0_var else 2)
+    if kind == 0:
+        return N('Name', name=inv_t_var)
+    if kind == 1:
+        return N('Unop', op='not', operand=N('Name', name=inv_f_var))
+    if kind == 2:
+        return N('Binop', op='==', left=N('Name', name=z0_var), right=N('Number', raw='0'))
+    return N('Binop', op='and', left=N('Name', name=inv_t_var), right=N('Binop', op='==', left=N('Name', name=z0_var), right=N('Number', raw='0')))
+
+
+def _make_poly_poison(ctx, inv_t_var, inv_f_var, z0_var=None):
     rng = ctx.rng
     va = ctx.gen()
     vb = ctx.gen()
     vc = ctx.gen()
     v1 = rng.randint(17, 997)
     v2 = rng.randint(13, 503)
-    return N('If',
-             cond=N('Name', name=inv_f_var),
-             body=[
-                 N('Local', names=[va, vb, vc], attribs=[None, None, None],
-                   values=[N('Number', raw=str(v1)), N('Number', raw=str(v2)), N('Number', raw='0')]),
-                 N('While', cond=N('Name', name=inv_t_var), body=[
-                     N('Repeat', body=[
-                         N('Assign', targets=[N('Name', name=va)],
-                           values=[N('Binop', op='+', left=N('Name', name=va), right=N('Name', name=vb))], op='='),
-                     ], cond=N('Name', name=inv_f_var)),
-                     N('If', cond=N('Binop', op='==', left=N('Name', name=va), right=N('Number', raw=str(v1 + v2))),
-                       body=[N('Break')], elseifs=[], orelse=None),
-                 ]),
-             ],
-             elseifs=[],
-             orelse=None)
+    v3 = rng.randint(5, 89)
+    variant = rng.randrange(6)
+    if variant == 0:
+        cond = N('Name', name=inv_f_var)
+        body = [
+            N('Local', names=[va, vb, vc], attribs=[None, None, None],
+              values=[N('Number', raw=str(v1)), N('Number', raw=str(v2)), N('Number', raw='0')]),
+            N('While', cond=N('Name', name=inv_t_var), body=[
+                N('Repeat', body=[
+                    N('Assign', targets=[N('Name', name=va)],
+                      values=[N('Binop', op='+', left=N('Name', name=va), right=N('Name', name=vb))], op='='),
+                ], cond=N('Name', name=inv_f_var)),
+                N('If', cond=N('Binop', op='==', left=N('Name', name=va), right=N('Number', raw=str(v1 + v2))),
+                  body=[N('Break')], elseifs=[], orelse=None),
+            ]),
+        ]
+    elif variant == 1:
+        cond = N('Binop', op='~=', left=N('Name', name=z0_var), right=N('Number', raw='0')) if z0_var else N('Name', name=inv_f_var)
+        body = [
+            N('Local', names=[va], attribs=[None], values=[N('Number', raw=str(v1))]),
+            N('While', cond=N('Binop', op='<', left=N('Name', name=va), right=N('Number', raw=str(v1 + v2))), body=[
+                N('Assign', targets=[N('Name', name=va)],
+                  values=[N('Binop', op='+', left=N('Name', name=va), right=N('Number', raw=str(v3)))], op='='),
+            ]),
+        ]
+    elif variant == 2:
+        cond = N('Unop', op='not', operand=N('Name', name=inv_t_var))
+        body = [
+            N('Local', names=[va], attribs=[None], values=[N('Table', fields=[
+                {'kind': 'item', 'key': None, 'value': N('Number', raw=str(v1))},
+                {'kind': 'item', 'key': None, 'value': N('Number', raw=str(v2))},
+            ])]),
+            N('NumericFor', var=vb, start=N('Number', raw='1'), limit=N('Number', raw=str(v3)), step=None, body=[
+                N('Assign', targets=[N('Index', dot=False, obj=N('Name', name=va), key=N('Number', raw='1'))],
+                  values=[N('Binop', op='+', left=N('Index', dot=False, obj=N('Name', name=va), key=N('Number', raw='1')), right=N('Name', name=vb))], op='='),
+            ]),
+        ]
+    elif variant == 3:
+        cond = (
+            N('Binop', op='==', left=N('Binop', op='+', left=N('Name', name=z0_var), right=N('Number', raw=str(v1))), right=N('Number', raw=str(v1 + v3)))
+            if z0_var else N('Binop', op='==', left=N('Name', name=inv_f_var), right=N('Name', name=inv_t_var))
+        )
+        body = [
+            N('Local', names=[va], attribs=[None], values=[N('Number', raw=str(v2))]),
+            N('Repeat', body=[
+                N('Assign', targets=[N('Name', name=va)],
+                  values=[N('Binop', op='+', left=N('Name', name=va), right=N('Number', raw=str(v3)))], op='='),
+            ], cond=N('Binop', op='>', left=N('Name', name=va), right=N('Number', raw=str(v2 + v1)))),
+        ]
+    elif variant == 4:
+        cond = N('Binop', op='and', left=N('Name', name=inv_f_var), right=N('Name', name=inv_t_var))
+        body = [
+            N('Local', names=[va, vb], attribs=[None, None], values=[N('Number', raw=str(v1)), N('Number', raw=str(v2))]),
+            N('While', cond=N('Name', name=inv_t_var), body=[
+                N('Assign', targets=[N('Name', name=va)],
+                  values=[N('Binop', op='+', left=N('Name', name=va), right=N('Name', name=vb))], op='='),
+                N('If', cond=N('Binop', op='>', left=N('Name', name=va), right=N('Number', raw=str(v1 + v2 * 2))),
+                  body=[N('Break')], elseifs=[], orelse=None),
+            ]),
+        ]
+    else:
+        cond = (
+            N('Binop', op='or', left=N('Unop', op='not', operand=N('Name', name=inv_t_var)),
+              right=N('Binop', op='~=', left=N('Name', name=z0_var), right=N('Number', raw='0')))
+            if z0_var else N('Name', name=inv_f_var)
+        )
+        body = [
+            N('Local', names=[va], attribs=[None], values=[N('Number', raw=str(v1))]),
+            N('If', cond=N('Name', name=inv_f_var),
+              body=[N('Assign', targets=[N('Name', name=va)], values=[N('Binop', op='+', left=N('Name', name=va), right=N('Number', raw=str(v2)))], op='=')],
+              elseifs=[],
+              orelse=[N('Assign', targets=[N('Name', name=va)], values=[N('Binop', op='-', left=N('Name', name=va), right=N('Number', raw=str(v3)))], op='=')]),
+        ]
+    return N('If', cond=cond, body=body, elseifs=[], orelse=None)
 
 
-def _native_flatten_block(stmts, ctx, in_loop, inv_t_var, inv_f_var, loop_depth=0):
+def _native_flatten_block(stmts, ctx, in_loop, inv_t_var, inv_f_var, loop_depth=0, z0_var=None):
     def walk_expr_nat(expr):
         t = expr['type']
         if t == 'FunctionExpr':
-            expr['body'] = _native_flatten_block(expr['body'], ctx, False, inv_t_var, inv_f_var, 0)
+            expr['body'] = _native_flatten_block(expr['body'], ctx, False, inv_t_var, inv_f_var, 0, z0_var)
         elif t == 'Call':
             walk_expr_nat(expr['fn'])
             for a in expr['args']:
@@ -839,27 +918,27 @@ def _native_flatten_block(stmts, ctx, in_loop, inv_t_var, inv_f_var, loop_depth=
         t = s['type']
         if t == 'If':
             walk_expr_nat(s['cond'])
-            s['body'] = _native_flatten_block(s['body'], ctx, in_loop, inv_t_var, inv_f_var, loop_depth)
+            s['body'] = _native_flatten_block(s['body'], ctx, in_loop, inv_t_var, inv_f_var, loop_depth, z0_var)
             new_elseifs = []
             for c, b in s['elseifs']:
                 walk_expr_nat(c)
-                new_elseifs.append((c, _native_flatten_block(b, ctx, in_loop, inv_t_var, inv_f_var, loop_depth)))
+                new_elseifs.append((c, _native_flatten_block(b, ctx, in_loop, inv_t_var, inv_f_var, loop_depth, z0_var)))
             s['elseifs'] = new_elseifs
             if s['orelse'] is not None:
-                s['orelse'] = _native_flatten_block(s['orelse'], ctx, in_loop, inv_t_var, inv_f_var, loop_depth)
+                s['orelse'] = _native_flatten_block(s['orelse'], ctx, in_loop, inv_t_var, inv_f_var, loop_depth, z0_var)
             out_stmts.append(s)
         elif t == 'While':
             walk_expr_nat(s['cond'])
-            s['body'] = _native_flatten_block(s['body'], ctx, True, inv_t_var, inv_f_var, loop_depth + 1)
+            s['body'] = _native_flatten_block(s['body'], ctx, True, inv_t_var, inv_f_var, loop_depth + 1, z0_var)
             if loop_depth == 0:
-                out_stmts.append(N('If', cond=N('Name', name=inv_t_var), body=[s], elseifs=[], orelse=[_make_poison_loop(ctx, inv_t_var, inv_f_var)]))
+                out_stmts.append(N('If', cond=_make_true_pred(ctx.rng, inv_t_var, inv_f_var, z0_var), body=[s], elseifs=[], orelse=[_make_poly_poison(ctx, inv_t_var, inv_f_var, z0_var)]))
             else:
                 out_stmts.append(s)
         elif t == 'Repeat':
-            s['body'] = _native_flatten_block(s['body'], ctx, True, inv_t_var, inv_f_var, loop_depth + 1)
+            s['body'] = _native_flatten_block(s['body'], ctx, True, inv_t_var, inv_f_var, loop_depth + 1, z0_var)
             walk_expr_nat(s['cond'])
             if loop_depth == 0:
-                out_stmts.append(N('If', cond=N('Name', name=inv_t_var), body=[s], elseifs=[], orelse=[_make_poison_loop(ctx, inv_t_var, inv_f_var)]))
+                out_stmts.append(N('If', cond=_make_true_pred(ctx.rng, inv_t_var, inv_f_var, z0_var), body=[s], elseifs=[], orelse=[_make_poly_poison(ctx, inv_t_var, inv_f_var, z0_var)]))
             else:
                 out_stmts.append(s)
         elif t == 'NumericFor':
@@ -867,24 +946,24 @@ def _native_flatten_block(stmts, ctx, in_loop, inv_t_var, inv_f_var, loop_depth=
             walk_expr_nat(s['limit'])
             if s['step'] is not None:
                 walk_expr_nat(s['step'])
-            s['body'] = _native_flatten_block(s['body'], ctx, True, inv_t_var, inv_f_var, loop_depth + 1)
+            s['body'] = _native_flatten_block(s['body'], ctx, True, inv_t_var, inv_f_var, loop_depth + 1, z0_var)
             if loop_depth == 0:
-                out_stmts.append(N('If', cond=N('Name', name=inv_t_var), body=[s], elseifs=[], orelse=[_make_poison_loop(ctx, inv_t_var, inv_f_var)]))
+                out_stmts.append(N('If', cond=_make_true_pred(ctx.rng, inv_t_var, inv_f_var, z0_var), body=[s], elseifs=[], orelse=[_make_poly_poison(ctx, inv_t_var, inv_f_var, z0_var)]))
             else:
                 out_stmts.append(s)
         elif t == 'GenericFor':
             for it in s['iters']:
                 walk_expr_nat(it)
-            s['body'] = _native_flatten_block(s['body'], ctx, True, inv_t_var, inv_f_var, loop_depth + 1)
+            s['body'] = _native_flatten_block(s['body'], ctx, True, inv_t_var, inv_f_var, loop_depth + 1, z0_var)
             if loop_depth == 0:
-                out_stmts.append(N('If', cond=N('Name', name=inv_t_var), body=[s], elseifs=[], orelse=[_make_poison_loop(ctx, inv_t_var, inv_f_var)]))
+                out_stmts.append(N('If', cond=_make_true_pred(ctx.rng, inv_t_var, inv_f_var, z0_var), body=[s], elseifs=[], orelse=[_make_poly_poison(ctx, inv_t_var, inv_f_var, z0_var)]))
             else:
                 out_stmts.append(s)
         elif t == 'Do':
-            s['body'] = _native_flatten_block(s['body'], ctx, in_loop, inv_t_var, inv_f_var, loop_depth)
+            s['body'] = _native_flatten_block(s['body'], ctx, in_loop, inv_t_var, inv_f_var, loop_depth, z0_var)
             out_stmts.append(s)
         elif t in ('LocalFunction', 'FunctionStmt'):
-            s['body'] = _native_flatten_block(s['body'], ctx, False, inv_t_var, inv_f_var, 0)
+            s['body'] = _native_flatten_block(s['body'], ctx, False, inv_t_var, inv_f_var, 0, z0_var)
             out_stmts.append(s)
         elif t in ('Local', 'Return'):
             for v in s.get('values', []):
@@ -915,6 +994,17 @@ def _native_flatten_block(stmts, ctx, in_loop, inv_t_var, inv_f_var, loop_depth=
     state_ids = [ctx.sid(used) for _ in range(n)]
     exit_sid = ctx.sid(used)
     sm_name = N('Name', name=sm_var)
+    def make_next_assign(cur_sid, nxt_sid):
+        if rng.randrange(2) == 0:
+            xval = cur_sid ^ nxt_sid
+            rhs = N('Call', fn=N('Index', dot=True, obj=N('Name', name='bit32'), key=N('String', value='bxor')),
+                    args=[sm_name, N('Number', raw=str(xval))])
+        else:
+            diff = nxt_sid - cur_sid
+            step_expr = N('Binop', op='+', left=sm_name, right=N('Paren', expr=N('Number', raw=str(diff))))
+            rhs = N('Binop', op='+', left=step_expr, right=N('Name', name=z0_var)) if z0_var else step_expr
+        return N('Assign', targets=[sm_name], values=[rhs], op='=')
+
     cases = []
     for idx, s in enumerate(out_stmts):
         nd = stmt_to_non_declaring(s)
@@ -922,14 +1012,14 @@ def _native_flatten_block(stmts, ctx, in_loop, inv_t_var, inv_f_var, loop_depth=
         nxt = state_ids[idx + 1] if idx + 1 < n else exit_sid
         ends_flow = bool(blk) and blk[-1]['type'] in ('Return', 'Break')
         if not ends_flow:
-            blk.append(N('Assign', targets=[sm_name], values=[N('Number', raw=str(nxt))], op='='))
+            blk.append(make_next_assign(state_ids[idx], nxt))
         cases.append((state_ids[idx], blk))
 
     n_junk = max(3, min(6, n))
     for _ in range(n_junk):
         jsid = ctx.sid(used)
         fake_next = rng.choice(state_ids + [exit_sid])
-        cases.append((jsid, [_make_poison_loop(ctx, inv_t_var, inv_f_var), N('Assign', targets=[sm_name], values=[N('Number', raw=str(fake_next))], op='=')]))
+        cases.append((jsid, [_make_poly_poison(ctx, inv_t_var, inv_f_var, z0_var), make_next_assign(jsid, fake_next)]))
 
     cases.sort(key=lambda x: x[0])
     bst_if = _build_bst_if(cases, sm_name)
@@ -943,7 +1033,7 @@ def _native_flatten_block(stmts, ctx, in_loop, inv_t_var, inv_f_var, loop_depth=
     return res
 
 
-def native_transform_source(source, rng, gen_name_fn, nv_var, sv_var, inv_t_var, inv_f_var, detect_var=None):
+def native_transform_source(source, rng, gen_name_fn, nv_var, sv_var, inv_t_var, inv_f_var, detect_var=None, z0_var=None):
     try:
         chunk = parse(source)
     except LuauSyntaxError:
@@ -951,7 +1041,7 @@ def native_transform_source(source, rng, gen_name_fn, nv_var, sv_var, inv_t_var,
     nums, strs = _collect_and_hoist_vault(chunk, rng, gen_name_fn, nv_var, sv_var)
     ctx = FlattenContext(rng, gen_name_fn, detect_var=detect_var)
     try:
-        chunk['body'] = _native_flatten_block(chunk['body'], ctx, False, inv_t_var, inv_f_var, 0)
+        chunk['body'] = _native_flatten_block(chunk['body'], ctx, False, inv_t_var, inv_f_var, 0, z0_var)
         out = unparse_block(chunk['body'])
     except Exception:
         return None

@@ -589,8 +589,9 @@ class Obfuscator:
             sv_v = gen_name()
             inv_t_v = gen_name()
             inv_f_v = gen_name()
+            z0_v = gen_name()
             nat_res_tr = native_transform_source(
-                source, rng, gen_name, nv_v, sv_v, inv_t_v, inv_f_v, detect_var=detect_var
+                source, rng, gen_name, nv_v, sv_v, inv_t_v, inv_f_v, detect_var=detect_var, z0_var=z0_v
             ) if at_target in ("luau", "roblox") else None
             if nat_res_tr is not None:
                 nat_code, vault_nums, vault_strs = nat_res_tr
@@ -598,16 +599,16 @@ class Obfuscator:
                 xor_mask = rng.randint(0x10000000, 0xFFFFFFFF)
                 exp_val = m1_val ^ xor_mask
                 m2_val = rng.randint(0x10000000, 0xFFFFFFFF)
-                vault_blob = pack_vault_blob(vault_nums, vault_strs, m1_val, m2_val)
+                vault_seed = rng.randint(0x10000000, 0xFFFFFFFF)
+                vault_blob = pack_vault_blob(vault_nums, vault_strs, m1_val, m2_val, vault_seed=vault_seed)
                 vault_data_expr = self.build_vm_data_expr(
                     vault_blob, prims,
                     at_binding=at_binding if not hide_vm_source else None,
                     at_meta=at_meta,
                 )
-                boot_src = build_vm_bootloader_source(xor_mask, exp_val, m2_val)
+                boot_src = build_vm_bootloader_source(xor_mask, exp_val, m2_val, vault_seed=vault_seed)
                 boot_bc_res = try_compile_vm(boot_src, rng=rng, target=at_target, cff_mode="legacy", fast_vm=True)
                 boot_fn_v = gen_name()
-                z0_v = gen_name()
                 nat_res_v = gen_name()
                 if boot_bc_res is not None:
                     boot_bc, boot_opmap, boot_fmt = boot_bc_res
@@ -623,7 +624,7 @@ class Obfuscator:
                         key_expr=prims.get("key"), target=at_target, fast_vm=True, safeenv=True,
                     )
                     payload_stage = (
-                        f"local {nv_v},{sv_v},{inv_t_v},{inv_f_v},{z0_v}=(function(...) {boot_payload} end)({vault_data_expr},buffer.create,buffer.writeu8,buffer.readu32,buffer.readu16,buffer.readf64,buffer.readstring,bit32.bxor) "
+                        f"local {nv_v},{sv_v},{inv_t_v},{inv_f_v},{z0_v}=(function(...) {boot_payload} end)({vault_data_expr},buffer.create,buffer.writeu8,buffer.readu32,buffer.writeu32,buffer.readu16,buffer.readu8,buffer.readf64,buffer.readstring,bit32.bxor,math.floor,bit32.rshift) "
                         f"local {nat_res_v}={{true,(function(...) {nat_code} end)()}} "
                         f"{res_var}={nat_res_v} "
                     )
