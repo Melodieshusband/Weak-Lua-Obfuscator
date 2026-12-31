@@ -13,7 +13,8 @@ from vm import try_compile_vm, bytecode_to_lua, bytecode_to_lua_legacy
 from string_fold import fold_strings, fold_strings_pooled
 from number_fold import fold_numbers
 
-from ast_cff import flatten_source as ast_flatten_source
+from ast_cff import flatten_source as ast_flatten_source, native_transform_source
+from kvault import pack_vault_blob, build_vm_bootloader_source
 
 MIN_CHUNKS = 3
 MAX_CHUNKS = 7
@@ -323,53 +324,56 @@ class Obfuscator:
                 f"for {t_j_v}=1,32 do if {t_got_v}[{t_j_v}]~={t_exp_v}[{t_j_v}] then {detect_var}=true error('',0) end end end "
             )
 
-        dispatch_expr, hashes = build_vm_dispatch(rng)
-        expected_count, expected_sum, expected_xor = hashes.get("__meta__", (0, 0, 0))
-        verify_fn_v = gen_name()
-        if hide_vm_source:
-            dispatch_loader, dispatch_fn_v = self.build_hidden_chunk(f"return {dispatch_expr}")
-            dispatch_table = f"{dispatch_loader}local {self.var_V},{verify_fn_v}={dispatch_fn_v}() "
-        else:
-            dispatch_table = f"local {self.var_V},{verify_fn_v}=(function() return {dispatch_expr} end)() "
+        if use_vm:
+            dispatch_expr, hashes = build_vm_dispatch(rng)
+            expected_count, expected_sum, expected_xor = hashes.get("__meta__", (0, 0, 0))
+            verify_fn_v = gen_name()
+            if hide_vm_source:
+                dispatch_loader, dispatch_fn_v = self.build_hidden_chunk(f"return {dispatch_expr}")
+                dispatch_table = f"{dispatch_loader}local {self.var_V},{verify_fn_v}={dispatch_fn_v}() "
+            else:
+                dispatch_table = f"local {self.var_V},{verify_fn_v}=(function() return {dispatch_expr} end)() "
 
-        if anti_tamper_level != "none" and expected_count > 0:
-            chk_cnt_v = gen_name()
-            chk_sum_v = gen_name()
-            chk_xor_v = gen_name()
-            chk_ok_v  = gen_name()
-            snap_v    = gen_name()
-            disp_hmac_code = ""
-            if not no_hmac:
-                disp_raw = (
-                    (expected_count & 0xFFFFFFFF).to_bytes(4, "little")
-                    + (expected_sum & 0xFFFFFFFF).to_bytes(4, "little")
-                    + (expected_xor & 0xFFFFFFFF).to_bytes(4, "little")
+            if anti_tamper_level != "none" and expected_count > 0:
+                chk_cnt_v = gen_name()
+                chk_sum_v = gen_name()
+                chk_xor_v = gen_name()
+                chk_ok_v  = gen_name()
+                snap_v    = gen_name()
+                disp_hmac_code = ""
+                if not no_hmac:
+                    disp_raw = (
+                        (expected_count & 0xFFFFFFFF).to_bytes(4, "little")
+                        + (expected_sum & 0xFFFFFFFF).to_bytes(4, "little")
+                        + (expected_xor & 0xFFFFFFFF).to_bytes(4, "little")
+                    )
+                    disp_tag = hmac_sha256(self.seeds["MACKEY"], disp_raw)
+                    disp_tag_lit = "{" + ",".join(str(b) for b in disp_tag) + "}"
+                    db_v = gen_name()
+                    d_got_v = gen_name()
+                    d_exp_v = gen_name()
+                    d_j_v = gen_name()
+                    mac_b_name = prims["mac_bytes"]
+                    hmac_fn = prims["hmac256"]
+                    disp_hmac_code = (
+                        f"local {db_v}={{bit32.extract({chk_cnt_v},0,8),bit32.extract({chk_cnt_v},8,8),bit32.extract({chk_cnt_v},16,8),bit32.extract({chk_cnt_v},24,8),"
+                        f"bit32.extract({chk_sum_v},0,8),bit32.extract({chk_sum_v},8,8),bit32.extract({chk_sum_v},16,8),bit32.extract({chk_sum_v},24,8),"
+                        f"bit32.extract({chk_xor_v},0,8),bit32.extract({chk_xor_v},8,8),bit32.extract({chk_xor_v},16,8),bit32.extract({chk_xor_v},24,8)}} "
+                        f"local {d_got_v}={hmac_fn}({mac_b_name},{db_v}) local {d_exp_v}={disp_tag_lit} "
+                        f"for {d_j_v}=1,32 do if {d_got_v}[{d_j_v}]~={d_exp_v}[{d_j_v}] then {detect_var}=true error('',0) end end "
+                    )
+                dispatch_verify = (
+                    f"local {snap_v}={self.var_V} "
+                    f"do local {chk_cnt_v},{chk_sum_v},{chk_xor_v},{chk_ok_v}={verify_fn_v}() "
+                    f"if {chk_cnt_v}~={expected_count} or {chk_sum_v}~={expected_sum} or {chk_xor_v}~={expected_xor} or not {chk_ok_v} or {self.var_V}~={snap_v} then "
+                    f"{detect_var}=true error('',0) "
+                    f"end "
+                    f"{disp_hmac_code}"
+                    f"end "
                 )
-                disp_tag = hmac_sha256(self.seeds["MACKEY"], disp_raw)
-                disp_tag_lit = "{" + ",".join(str(b) for b in disp_tag) + "}"
-                db_v = gen_name()
-                d_got_v = gen_name()
-                d_exp_v = gen_name()
-                d_j_v = gen_name()
-                mac_b_name = prims["mac_bytes"]
-                hmac_fn = prims["hmac256"]
-                disp_hmac_code = (
-                    f"local {db_v}={{bit32.extract({chk_cnt_v},0,8),bit32.extract({chk_cnt_v},8,8),bit32.extract({chk_cnt_v},16,8),bit32.extract({chk_cnt_v},24,8),"
-                    f"bit32.extract({chk_sum_v},0,8),bit32.extract({chk_sum_v},8,8),bit32.extract({chk_sum_v},16,8),bit32.extract({chk_sum_v},24,8),"
-                    f"bit32.extract({chk_xor_v},0,8),bit32.extract({chk_xor_v},8,8),bit32.extract({chk_xor_v},16,8),bit32.extract({chk_xor_v},24,8)}} "
-                    f"local {d_got_v}={hmac_fn}({mac_b_name},{db_v}) local {d_exp_v}={disp_tag_lit} "
-                    f"for {d_j_v}=1,32 do if {d_got_v}[{d_j_v}]~={d_exp_v}[{d_j_v}] then {detect_var}=true error('',0) end end "
-                )
-            dispatch_verify = (
-                f"local {snap_v}={self.var_V} "
-                f"do local {chk_cnt_v},{chk_sum_v},{chk_xor_v},{chk_ok_v}={verify_fn_v}() "
-                f"if {chk_cnt_v}~={expected_count} or {chk_sum_v}~={expected_sum} or {chk_xor_v}~={expected_xor} or not {chk_ok_v} or {self.var_V}~={snap_v} then "
-                f"{detect_var}=true error('',0) "
-                f"end "
-                f"{disp_hmac_code}"
-                f"end "
-            )
-            dispatch_table += dispatch_verify
+                dispatch_table += dispatch_verify
+        else:
+            dispatch_table = ""
 
         use_v3_binding = (at_version == "v3" and at_target == "roblox" and anti_tamper_level != "none")
         if use_v3_binding:
@@ -541,7 +545,7 @@ class Obfuscator:
         err_msg_decl = f'local {err_msg_v}={k}("{err_enc}",1,{s0e},{err_cid},{err_cid},{s2e},{s3e}) '
 
         key_mix_stmt = ""
-        if use_vm and at_binding and not hide_vm_source:
+        if (use_vm or native_mode) and at_binding and not hide_vm_source:
             at_out1_v, at_out2_v = at_binding
             km_i_v = gen_name()
             key_v_name = prims["key"]
@@ -581,16 +585,64 @@ class Obfuscator:
                     f"{res_var}={vmres_v} "
                 )
         elif native_mode:
-            flattened = ast_flatten_source(source, rng, gen_name, detect_var=detect_var, target=at_target)
-            if flattened is None:
-                flattened = source
-            numbered = fold_numbers(flattened, rng)
-            folded = fold_strings_pooled(numbered, self.encode, self.var_k, rng, gen_name())
-            nat_res_v = gen_name()
-            payload_stage = (
-                f"local {nat_res_v}={{true,(function(...) {folded} end)()}} "
-                f"{res_var}={nat_res_v} "
-            )
+            nv_v = gen_name()
+            sv_v = gen_name()
+            inv_t_v = gen_name()
+            inv_f_v = gen_name()
+            nat_res_tr = native_transform_source(
+                source, rng, gen_name, nv_v, sv_v, inv_t_v, inv_f_v, detect_var=detect_var
+            ) if at_target in ("luau", "roblox") else None
+            if nat_res_tr is not None:
+                nat_code, vault_nums, vault_strs = nat_res_tr
+                m1_val = rng.randint(0x10000000, 0xFFFFFFFF)
+                xor_mask = rng.randint(0x10000000, 0xFFFFFFFF)
+                exp_val = m1_val ^ xor_mask
+                m2_val = rng.randint(0x10000000, 0xFFFFFFFF)
+                vault_blob = pack_vault_blob(vault_nums, vault_strs, m1_val, m2_val)
+                vault_data_expr = self.build_vm_data_expr(
+                    vault_blob, prims,
+                    at_binding=at_binding if not hide_vm_source else None,
+                    at_meta=at_meta,
+                )
+                boot_src = build_vm_bootloader_source(xor_mask, exp_val, m2_val)
+                boot_bc_res = try_compile_vm(boot_src, rng=rng, target=at_target, cff_mode="legacy", fast_vm=True)
+                boot_fn_v = gen_name()
+                z0_v = gen_name()
+                nat_res_v = gen_name()
+                if boot_bc_res is not None:
+                    boot_bc, boot_opmap, boot_fmt = boot_bc_res
+                    boot_bc_expr = self.build_vm_data_expr(
+                        boot_bc, prims,
+                        at_binding=at_binding if not hide_vm_source else None,
+                        at_meta=at_meta,
+                    )
+                    boot_encode_fn = bytecode_to_lua if boot_fmt == "mltn" else bytecode_to_lua_legacy
+                    boot_payload = boot_encode_fn(
+                        boot_bc, rng, gen_name, boot_opmap,
+                        data_expr=boot_bc_expr, detect_var=detect_var,
+                        key_expr=prims.get("key"), target=at_target, fast_vm=True, safeenv=True,
+                    )
+                    payload_stage = (
+                        f"local {nv_v},{sv_v},{inv_t_v},{inv_f_v},{z0_v}=(function(...) {boot_payload} end)({vault_data_expr},buffer.create,buffer.writeu8,buffer.readu32,buffer.readu16,buffer.readf64,buffer.readstring,bit32.bxor) "
+                        f"local {nat_res_v}={{true,(function(...) {nat_code} end)()}} "
+                        f"{res_var}={nat_res_v} "
+                    )
+                else:
+                    payload_stage = (
+                        f"local {nat_res_v}={{true,(function(...) {source} end)()}} "
+                        f"{res_var}={nat_res_v} "
+                    )
+            else:
+                flattened = ast_flatten_source(source, rng, gen_name, detect_var=detect_var, target=at_target)
+                if flattened is None:
+                    flattened = source
+                numbered = fold_numbers(flattened, rng)
+                folded = fold_strings_pooled(numbered, self.encode, self.var_k, rng, gen_name())
+                nat_res_v = gen_name()
+                payload_stage = (
+                    f"local {nat_res_v}={{true,(function(...) {folded} end)()}} "
+                    f"{res_var}={nat_res_v} "
+                )
         else:
             flattened = ast_flatten_source(source, rng, gen_name, detect_var=detect_var, target=at_target)
             if flattened is None:
@@ -627,7 +679,7 @@ class Obfuscator:
             f"return {self.var_G}({res_var},2) "
         )
 
-        footer = build_runtime_footer(self.var_Q, self.var_G)
+        footer = build_runtime_footer(self.var_Q, self.var_G, safeenv=(native_mode and at_target in ("luau", "roblox")))
 
         at_label = {
             "full": f"Full ({at_version.upper()}-{at_target.capitalize()})",
@@ -645,6 +697,8 @@ class Obfuscator:
                 "none": "disabled",
             }.get(cff_mode, "dispatch-table")
             mode = f"{mode}, bytecode: {bc_label}, CFF: {cff_label}"
+        elif native_mode:
+            mode = "Hybrid VM-Vault + Adaptive Native"
         else:
             mode = "chunks+string-fold"
         mode = f"{mode}, Anti-Tamper: {at_label}, HMAC: {'disabled' if no_hmac else 'enabled'}"

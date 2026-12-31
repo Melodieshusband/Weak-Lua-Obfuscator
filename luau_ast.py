@@ -95,6 +95,14 @@ def tokenize(src):
                         buf.append(chr(int(src[j+2:j+4], 16)))
                         j += 4
                         continue
+                    elif esc == 'u' and j + 2 < n and src[j+2] == '{':
+                        cb = src.find('}', j + 3)
+                        if cb != -1 and cb - (j + 3) <= 8:
+                            hs = src[j+3:cb]
+                            if hs and all(c in '0123456789abcdefABCDEF' for c in hs):
+                                buf.append(chr(int(hs, 16)).encode('utf-8').decode('latin-1'))
+                                j = cb + 1
+                                continue
                     elif esc == 'z':
                         j += 2
                         while j < n and src[j] in ' \t\r\n':

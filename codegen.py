@@ -2821,7 +2821,7 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
             f"if pcall(function() return game.__NoSuchProp991 end)~=false or pcall(function() return workspace.__NoSuchProp991 end)~=false or pcall(function() return Vector3.new().__NoSuchProp991 end)~=false or pcall(function() return CFrame.new().__NoSuchProp991 end)~=false or pcall(function() return Enum.Material.__NoSuchEnum991 end)~=false then {poi_v}() end "
             f"local locked_objs={{game,Vector3.new(),CFrame.new(),Color3.new(),UDim2.new(),Random.new(1),DateTime.now(),SharedTable.new(),Enum,Enum.Material.Plastic}} "
             f"for _,obj in ipairs(locked_objs) do if getmetatable(obj)~={locked_s} then {poi_v}() end end "
-            f"local env=(getfenv and getfenv(0)) or _ENV or _G or {{}} local bad_g={bad_globals_expr} for _,bg in ipairs(bad_g) do if rawget(env,bg)~=nil then {poi_v}() end end "
+            f"local env=_ENV or _G or {{}} local bad_g={bad_globals_expr} for _,bg in ipairs(bad_g) do if rawget(env,bg)~=nil then {poi_v}() end end "
             f"if type(require)=={t_fn_s} then local bad_m={bad_mods_expr} for _,bm in ipairs(bad_m) do local okm,mod=pcall(require,bm) if okm and mod~=nil then {poi_v}() end end end "
             f"do local p2b=buffer.create(4) local function mf32(v) buffer.writef32(p2b,0,v) {mix_v}(buffer.readu32(p2b,0)) end "
             f"local sg=Instance.new({sg_s}) local fr=Instance.new({fr_s}) fr.Position=UDim2.new(0,0,0,0) fr.Size=UDim2.new(0,{p2d_w},0,{p2d_h}) fr.Parent=sg "
@@ -2969,6 +2969,8 @@ def build_anti_tamper(seeds, rng, var_k, encode_fn, detect_var=None, level="full
     return build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=detect_var, target=target, level=level, in_vm=in_vm)
 
 
-def build_runtime_footer(var_Q, var_G):
+def build_runtime_footer(var_Q, var_G, safeenv=False):
+    if safeenv:
+        return f"end)({{}},table.unpack or unpack,{{}},{{}},nil,{{}}) end)(...)"
     return f"end)(getfenv and getfenv() or _ENV,table.unpack or unpack,{{}},{{}},nil,{{}}) end)(...)"
     

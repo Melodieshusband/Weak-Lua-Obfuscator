@@ -490,3 +490,469 @@ def flatten_source(source, rng, gen_name_fn, detect_var=None, target='luau'):
         return None
 
     return out
+
+
+def _parse_num_val(raw):
+    clean = raw.replace('_', '')
+    try:
+        if clean.lower().startswith('0x'):
+            return int(clean, 16)
+        if clean.lower().startswith('0b'):
+            return int(clean, 2)
+        if '.' in clean or 'e' in clean.lower():
+            v = float(clean)
+            if v != v or v == float('inf') or v == float('-inf'):
+                return None
+            return v
+        return int(clean)
+    except Exception:
+        return None
+
+
+def _build_bst_if(cases, sm_name):
+    if len(cases) <= 3:
+        first_cond, first_body = None, None
+        elseifs = []
+        for sid, blk in cases:
+            cond = N('Binop', op='==', left=sm_name, right=N('Number', raw=str(sid)))
+            if first_cond is None:
+                first_cond, first_body = cond, blk
+            else:
+                elseifs.append((cond, blk))
+        return N('If', cond=first_cond, body=first_body, elseifs=elseifs, orelse=None)
+    mid = len(cases) // 2
+    pivot = cases[mid][0]
+    left_if = _build_bst_if(cases[:mid], sm_name)
+    right_if = _build_bst_if(cases[mid:], sm_name)
+    return N('If', cond=N('Binop', op='<', left=sm_name, right=N('Number', raw=str(pivot))),
+             body=[left_if], elseifs=[], orelse=[right_if])
+
+
+def _count_fn_locals(stmts):
+    cnt = 0
+    for s in stmts:
+        t = s['type']
+        if t == 'Local':
+            cnt += len(s['names'])
+        elif t == 'LocalFunction':
+            cnt += 1
+        elif t == 'NumericFor':
+            cnt += 2 + _count_fn_locals(s['body'])
+        elif t == 'GenericFor':
+            cnt += len(s['names']) + 3 + _count_fn_locals(s['body'])
+        elif t == 'If':
+            cnt += _count_fn_locals(s['body'])
+            for _, b in s['elseifs']:
+                cnt += _count_fn_locals(b)
+            if s['orelse'] is not None:
+                cnt += _count_fn_locals(s['orelse'])
+        elif t in ('While', 'Repeat', 'Do'):
+            cnt += _count_fn_locals(s['body'])
+    return cnt
+
+
+def _collect_and_hoist_vault(chunk, rng, gen_name_fn, nv_var, sv_var):
+    num_map = {}
+    str_map = {}
+    nums = []
+    strs = []
+
+    def reg_num(v):
+        key = (type(v) is float, v)
+        if key not in num_map:
+            num_map[key] = len(nums)
+            nums.append(float(v))
+        return num_map[key]
+
+    def reg_str(s):
+        if s not in str_map:
+            str_map[s] = len(strs)
+            strs.append(s)
+        return str_map[s]
+
+    def scan_expr(expr, loop_w, fn_counts):
+        t = expr['type']
+        if t == 'Number':
+            v = _parse_num_val(expr['raw'])
+            if v is not None and not (isinstance(v, int) and (v == 0 or v == 1)):
+                k = ('N', (type(v) is float, v))
+                reg_num(v)
+                fn_counts[k] = fn_counts.get(k, 0) + loop_w
+        elif t == 'String':
+            k = ('S', expr['value'])
+            reg_str(expr['value'])
+            fn_counts[k] = fn_counts.get(k, 0) + loop_w
+        elif t == 'FunctionExpr':
+            process_fn_body(expr['body'], len(expr['params']))
+        elif t == 'Call':
+            scan_expr(expr['fn'], loop_w, fn_counts)
+            for a in expr['args']:
+                scan_expr(a, loop_w, fn_counts)
+        elif t == 'MethodCall':
+            scan_expr(expr['obj'], loop_w, fn_counts)
+            for a in expr['args']:
+                scan_expr(a, loop_w, fn_counts)
+        elif t == 'Binop':
+            scan_expr(expr['left'], loop_w, fn_counts)
+            scan_expr(expr['right'], loop_w, fn_counts)
+        elif t == 'Unop':
+            scan_expr(expr['operand'], loop_w, fn_counts)
+        elif t == 'Paren':
+            scan_expr(expr['expr'], loop_w, fn_counts)
+        elif t == 'Index':
+            scan_expr(expr['obj'], loop_w, fn_counts)
+            if not expr['dot']:
+                scan_expr(expr['key'], loop_w, fn_counts)
+        elif t == 'Table':
+            for f in expr['fields']:
+                if f['key'] is not None and f['kind'] == 'computed':
+                    scan_expr(f['key'], loop_w, fn_counts)
+                scan_expr(f['value'], loop_w, fn_counts)
+
+    def scan_stmts(stmts, loop_w, fn_counts):
+        for s in stmts:
+            t = s['type']
+            if t == 'Local' or t == 'Return':
+                for v in s.get('values', []):
+                    scan_expr(v, loop_w, fn_counts)
+            elif t == 'Assign':
+                for tgt in s.get('targets', []):
+                    scan_expr(tgt, loop_w, fn_counts)
+                for v in s.get('values', []):
+                    scan_expr(v, loop_w, fn_counts)
+            elif t == 'ExprStat':
+                scan_expr(s['expr'], loop_w, fn_counts)
+            elif t == 'If':
+                scan_expr(s['cond'], loop_w, fn_counts)
+                scan_stmts(s['body'], loop_w, fn_counts)
+                for c, b in s['elseifs']:
+                    scan_expr(c, loop_w, fn_counts)
+                    scan_stmts(b, loop_w, fn_counts)
+                if s['orelse'] is not None:
+                    scan_stmts(s['orelse'], loop_w, fn_counts)
+            elif t == 'While':
+                scan_expr(s['cond'], loop_w, fn_counts)
+                scan_stmts(s['body'], loop_w * 8, fn_counts)
+            elif t == 'Repeat':
+                scan_stmts(s['body'], loop_w * 8, fn_counts)
+                scan_expr(s['cond'], loop_w, fn_counts)
+            elif t == 'NumericFor':
+                scan_expr(s['start'], loop_w, fn_counts)
+                scan_expr(s['limit'], loop_w, fn_counts)
+                if s['step'] is not None:
+                    scan_expr(s['step'], loop_w, fn_counts)
+                scan_stmts(s['body'], loop_w * 8, fn_counts)
+            elif t == 'GenericFor':
+                for it in s['iters']:
+                    scan_expr(it, loop_w, fn_counts)
+                scan_stmts(s['body'], loop_w * 8, fn_counts)
+            elif t == 'Do':
+                scan_stmts(s['body'], loop_w, fn_counts)
+            elif t in ('LocalFunction', 'FunctionStmt'):
+                process_fn_body(s['body'], len(s['params']))
+
+    fn_records = []
+
+    def process_fn_body(stmts, nparams):
+        fn_counts = {}
+        scan_stmts(stmts, 1, fn_counts)
+        fn_records.append((stmts, nparams, fn_counts))
+
+    process_fn_body(chunk['body'], 0)
+
+    num_perm = list(range(len(nums)))
+    str_perm = list(range(len(strs)))
+    rng.shuffle(num_perm)
+    rng.shuffle(str_perm)
+    shuf_nums = [None] * len(nums)
+    shuf_strs = [None] * len(strs)
+    num_slot = {}
+    str_slot = {}
+    for orig_i, slot0 in enumerate(num_perm):
+        shuf_nums[slot0] = nums[orig_i]
+        num_slot[orig_i] = slot0 + 1
+    for orig_i, slot0 in enumerate(str_perm):
+        shuf_strs[slot0] = strs[orig_i]
+        str_slot[orig_i] = slot0 + 1
+
+    def rewrite_expr(expr, hoisted):
+        t = expr['type']
+        if t == 'Number':
+            v = _parse_num_val(expr['raw'])
+            if v is not None and not (isinstance(v, int) and (v == 0 or v == 1)):
+                k = ('N', (type(v) is float, v))
+                if k in hoisted:
+                    return N('Name', name=hoisted[k])
+                slot = num_slot[num_map[k[1]]]
+                return N('Paren', expr=N('Index', dot=False, obj=N('Name', name=nv_var), key=N('Number', raw=str(slot))))
+            return expr
+        if t == 'String':
+            k = ('S', expr['value'])
+            if k in hoisted:
+                return N('Name', name=hoisted[k])
+            slot = str_slot[str_map[k[1]]]
+            return N('Paren', expr=N('Index', dot=False, obj=N('Name', name=sv_var), key=N('Number', raw=str(slot))))
+        if t == 'Call':
+            expr['fn'] = rewrite_expr(expr['fn'], hoisted)
+            expr['args'] = [rewrite_expr(a, hoisted) for a in expr['args']]
+        elif t == 'MethodCall':
+            expr['obj'] = rewrite_expr(expr['obj'], hoisted)
+            expr['args'] = [rewrite_expr(a, hoisted) for a in expr['args']]
+        elif t == 'Binop':
+            expr['left'] = rewrite_expr(expr['left'], hoisted)
+            expr['right'] = rewrite_expr(expr['right'], hoisted)
+        elif t == 'Unop':
+            expr['operand'] = rewrite_expr(expr['operand'], hoisted)
+        elif t == 'Paren':
+            expr['expr'] = rewrite_expr(expr['expr'], hoisted)
+        elif t == 'Index':
+            expr['obj'] = rewrite_expr(expr['obj'], hoisted)
+            if not expr['dot']:
+                expr['key'] = rewrite_expr(expr['key'], hoisted)
+        elif t == 'Table':
+            for f in expr['fields']:
+                if f['key'] is not None and f['kind'] == 'computed':
+                    f['key'] = rewrite_expr(f['key'], hoisted)
+                f['value'] = rewrite_expr(f['value'], hoisted)
+        return expr
+
+    def rewrite_stmts(stmts, hoisted):
+        for s in stmts:
+            t = s['type']
+            if t in ('Local', 'Return'):
+                s['values'] = [rewrite_expr(v, hoisted) for v in s.get('values', [])]
+            elif t == 'Assign':
+                s['targets'] = [rewrite_expr(tgt, hoisted) for tgt in s.get('targets', [])]
+                s['values'] = [rewrite_expr(v, hoisted) for v in s.get('values', [])]
+            elif t == 'ExprStat':
+                s['expr'] = rewrite_expr(s['expr'], hoisted)
+            elif t == 'If':
+                s['cond'] = rewrite_expr(s['cond'], hoisted)
+                rewrite_stmts(s['body'], hoisted)
+                s['elseifs'] = [(rewrite_expr(c, hoisted), b) for c, b in s['elseifs']]
+                for _, b in s['elseifs']:
+                    rewrite_stmts(b, hoisted)
+                if s['orelse'] is not None:
+                    rewrite_stmts(s['orelse'], hoisted)
+            elif t == 'While':
+                s['cond'] = rewrite_expr(s['cond'], hoisted)
+                rewrite_stmts(s['body'], hoisted)
+            elif t == 'Repeat':
+                rewrite_stmts(s['body'], hoisted)
+                s['cond'] = rewrite_expr(s['cond'], hoisted)
+            elif t == 'NumericFor':
+                s['start'] = rewrite_expr(s['start'], hoisted)
+                s['limit'] = rewrite_expr(s['limit'], hoisted)
+                if s['step'] is not None:
+                    s['step'] = rewrite_expr(s['step'], hoisted)
+                rewrite_stmts(s['body'], hoisted)
+            elif t == 'GenericFor':
+                s['iters'] = [rewrite_expr(it, hoisted) for it in s['iters']]
+                rewrite_stmts(s['body'], hoisted)
+            elif t == 'Do':
+                rewrite_stmts(s['body'], hoisted)
+
+    for stmts, nparams, fn_counts in fn_records:
+        if not fn_counts:
+            continue
+        existing = nparams + _count_fn_locals(stmts)
+        budget = max(0, min(24, 150 - existing))
+        if budget <= 0:
+            hoisted = {}
+        else:
+            ranked = sorted(fn_counts.items(), key=lambda x: -x[1])[:budget]
+            hoisted = {k: gen_name_fn(rng) for k, _ in ranked}
+        rewrite_stmts(stmts, hoisted)
+        if hoisted:
+            h_names = []
+            h_vals = []
+            for k, lname in hoisted.items():
+                h_names.append(lname)
+                if k[0] == 'N':
+                    slot = num_slot[num_map[k[1]]]
+                    h_vals.append(N('Index', dot=False, obj=N('Name', name=nv_var), key=N('Number', raw=str(slot))))
+                else:
+                    slot = str_slot[str_map[k[1]]]
+                    h_vals.append(N('Index', dot=False, obj=N('Name', name=sv_var), key=N('Number', raw=str(slot))))
+            stmts.insert(0, N('Local', names=h_names, attribs=[None] * len(h_names), values=h_vals))
+
+    return shuf_nums, shuf_strs
+
+
+def _make_poison_loop(ctx, inv_t_var, inv_f_var):
+    rng = ctx.rng
+    va = ctx.gen()
+    vb = ctx.gen()
+    vc = ctx.gen()
+    v1 = rng.randint(17, 997)
+    v2 = rng.randint(13, 503)
+    return N('If',
+             cond=N('Name', name=inv_f_var),
+             body=[
+                 N('Local', names=[va, vb, vc], attribs=[None, None, None],
+                   values=[N('Number', raw=str(v1)), N('Number', raw=str(v2)), N('Number', raw='0')]),
+                 N('While', cond=N('Name', name=inv_t_var), body=[
+                     N('Repeat', body=[
+                         N('Assign', targets=[N('Name', name=va)],
+                           values=[N('Binop', op='+', left=N('Name', name=va), right=N('Name', name=vb))], op='='),
+                     ], cond=N('Name', name=inv_f_var)),
+                     N('If', cond=N('Binop', op='==', left=N('Name', name=va), right=N('Number', raw=str(v1 + v2))),
+                       body=[N('Break')], elseifs=[], orelse=None),
+                 ]),
+             ],
+             elseifs=[],
+             orelse=None)
+
+
+def _native_flatten_block(stmts, ctx, in_loop, inv_t_var, inv_f_var, loop_depth=0):
+    def walk_expr_nat(expr):
+        t = expr['type']
+        if t == 'FunctionExpr':
+            expr['body'] = _native_flatten_block(expr['body'], ctx, False, inv_t_var, inv_f_var, 0)
+        elif t == 'Call':
+            walk_expr_nat(expr['fn'])
+            for a in expr['args']:
+                walk_expr_nat(a)
+        elif t == 'MethodCall':
+            walk_expr_nat(expr['obj'])
+            for a in expr['args']:
+                walk_expr_nat(a)
+        elif t == 'Binop':
+            walk_expr_nat(expr['left'])
+            walk_expr_nat(expr['right'])
+        elif t == 'Unop':
+            walk_expr_nat(expr['operand'])
+        elif t == 'Paren':
+            walk_expr_nat(expr['expr'])
+        elif t == 'Index':
+            walk_expr_nat(expr['obj'])
+            if not expr['dot']:
+                walk_expr_nat(expr['key'])
+        elif t == 'Table':
+            for f in expr['fields']:
+                if f['key'] is not None and f['kind'] == 'computed':
+                    walk_expr_nat(f['key'])
+                walk_expr_nat(f['value'])
+
+    out_stmts = []
+    for s in stmts:
+        t = s['type']
+        if t == 'If':
+            walk_expr_nat(s['cond'])
+            s['body'] = _native_flatten_block(s['body'], ctx, in_loop, inv_t_var, inv_f_var, loop_depth)
+            new_elseifs = []
+            for c, b in s['elseifs']:
+                walk_expr_nat(c)
+                new_elseifs.append((c, _native_flatten_block(b, ctx, in_loop, inv_t_var, inv_f_var, loop_depth)))
+            s['elseifs'] = new_elseifs
+            if s['orelse'] is not None:
+                s['orelse'] = _native_flatten_block(s['orelse'], ctx, in_loop, inv_t_var, inv_f_var, loop_depth)
+            out_stmts.append(s)
+        elif t == 'While':
+            walk_expr_nat(s['cond'])
+            s['body'] = _native_flatten_block(s['body'], ctx, True, inv_t_var, inv_f_var, loop_depth + 1)
+            if loop_depth == 0:
+                out_stmts.append(N('If', cond=N('Name', name=inv_t_var), body=[s], elseifs=[], orelse=[_make_poison_loop(ctx, inv_t_var, inv_f_var)]))
+            else:
+                out_stmts.append(s)
+        elif t == 'Repeat':
+            s['body'] = _native_flatten_block(s['body'], ctx, True, inv_t_var, inv_f_var, loop_depth + 1)
+            walk_expr_nat(s['cond'])
+            if loop_depth == 0:
+                out_stmts.append(N('If', cond=N('Name', name=inv_t_var), body=[s], elseifs=[], orelse=[_make_poison_loop(ctx, inv_t_var, inv_f_var)]))
+            else:
+                out_stmts.append(s)
+        elif t == 'NumericFor':
+            walk_expr_nat(s['start'])
+            walk_expr_nat(s['limit'])
+            if s['step'] is not None:
+                walk_expr_nat(s['step'])
+            s['body'] = _native_flatten_block(s['body'], ctx, True, inv_t_var, inv_f_var, loop_depth + 1)
+            if loop_depth == 0:
+                out_stmts.append(N('If', cond=N('Name', name=inv_t_var), body=[s], elseifs=[], orelse=[_make_poison_loop(ctx, inv_t_var, inv_f_var)]))
+            else:
+                out_stmts.append(s)
+        elif t == 'GenericFor':
+            for it in s['iters']:
+                walk_expr_nat(it)
+            s['body'] = _native_flatten_block(s['body'], ctx, True, inv_t_var, inv_f_var, loop_depth + 1)
+            if loop_depth == 0:
+                out_stmts.append(N('If', cond=N('Name', name=inv_t_var), body=[s], elseifs=[], orelse=[_make_poison_loop(ctx, inv_t_var, inv_f_var)]))
+            else:
+                out_stmts.append(s)
+        elif t == 'Do':
+            s['body'] = _native_flatten_block(s['body'], ctx, in_loop, inv_t_var, inv_f_var, loop_depth)
+            out_stmts.append(s)
+        elif t in ('LocalFunction', 'FunctionStmt'):
+            s['body'] = _native_flatten_block(s['body'], ctx, False, inv_t_var, inv_f_var, 0)
+            out_stmts.append(s)
+        elif t in ('Local', 'Return'):
+            for v in s.get('values', []):
+                walk_expr_nat(v)
+            out_stmts.append(s)
+        elif t == 'Assign':
+            for tgt in s.get('targets', []):
+                walk_expr_nat(tgt)
+            for v in s.get('values', []):
+                walk_expr_nat(v)
+            out_stmts.append(s)
+        elif t == 'ExprStat':
+            walk_expr_nat(s['expr'])
+            out_stmts.append(s)
+        else:
+            out_stmts.append(s)
+
+    if in_loop or len(out_stmts) < 3 or contains_goto_or_label(out_stmts) or has_mid_block_return(out_stmts) or stmt_list_contains_own_break_or_continue(out_stmts):
+        return out_stmts
+
+    used = set()
+    rng = ctx.rng
+    forward_names = []
+    for s in out_stmts:
+        forward_names.extend(collect_local_names(s))
+    sm_var = ctx.gen()
+    n = len(out_stmts)
+    state_ids = [ctx.sid(used) for _ in range(n)]
+    exit_sid = ctx.sid(used)
+    sm_name = N('Name', name=sm_var)
+    cases = []
+    for idx, s in enumerate(out_stmts):
+        nd = stmt_to_non_declaring(s)
+        blk = [nd] if nd is not None else []
+        nxt = state_ids[idx + 1] if idx + 1 < n else exit_sid
+        ends_flow = bool(blk) and blk[-1]['type'] in ('Return', 'Break')
+        if not ends_flow:
+            blk.append(N('Assign', targets=[sm_name], values=[N('Number', raw=str(nxt))], op='='))
+        cases.append((state_ids[idx], blk))
+
+    n_junk = max(3, min(6, n))
+    for _ in range(n_junk):
+        jsid = ctx.sid(used)
+        fake_next = rng.choice(state_ids + [exit_sid])
+        cases.append((jsid, [_make_poison_loop(ctx, inv_t_var, inv_f_var), N('Assign', targets=[sm_name], values=[N('Number', raw=str(fake_next))], op='=')]))
+
+    cases.sort(key=lambda x: x[0])
+    bst_if = _build_bst_if(cases, sm_name)
+
+    res = []
+    if forward_names:
+        seen = list(dict.fromkeys(forward_names))
+        res.append(N('Local', names=seen, attribs=[None] * len(seen), values=[]))
+    res.append(N('Local', names=[sm_var], attribs=[None], values=[N('Number', raw=str(state_ids[0]))]))
+    res.append(N('While', cond=N('Binop', op='~=', left=sm_name, right=N('Number', raw=str(exit_sid))), body=[bst_if]))
+    return res
+
+
+def native_transform_source(source, rng, gen_name_fn, nv_var, sv_var, inv_t_var, inv_f_var, detect_var=None):
+    try:
+        chunk = parse(source)
+    except LuauSyntaxError:
+        return None
+    nums, strs = _collect_and_hoist_vault(chunk, rng, gen_name_fn, nv_var, sv_var)
+    ctx = FlattenContext(rng, gen_name_fn, detect_var=detect_var)
+    try:
+        chunk['body'] = _native_flatten_block(chunk['body'], ctx, False, inv_t_var, inv_f_var, 0)
+        out = unparse_block(chunk['body'])
+    except Exception:
+        return None
+    return out, nums, strs

@@ -3175,7 +3175,7 @@ def _get_vm_dialect_prims(target, gen_name_fn):
         "idiv": idiv_e,
     }
 
-def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, detect_var=None, key_expr=None, target="luau", fast_vm=False):
+def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, detect_var=None, key_expr=None, target="luau", fast_vm=False, safeenv=False):
     N = gen_name_fn
     prims = _get_vm_dialect_prims(target, N)
     prologue = prims["prologue"]
@@ -4268,7 +4268,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         f"if {p_hascaps} then break end "
         f"end "
         f"return {{{f_va}={p_isvararg},{f_pr}={p_params},{f_up}={p_updescs},{f_pt}={p_protos},{f_ct}={p_consts},{f_iop}={p_iop},{f_ia}={p_ia},{f_ib}={p_ib},{f_ic}={p_ic},{f_ichk}={p_ichk},{f_trap}={p_trapidx},{f_hascaps}={p_hascaps}}},{p_i} end "
-        f"local {env_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
+        f"local {env_v}=" + ("{} " if safeenv else "(getfenv and getfenv(0)) or _ENV or _G or {} ")
         + (f"local {p_vmcp}=setmetatable({{}},{{__mode='k'}}) local {p_vmub}=setmetatable({{}},{{__mode='k'}}) " if use_fast else "") +
         f"local {p_ti}=os and type(os.clock)=='function' and os.clock or (type(tick)=='function' and tick) or nil "
         f"local function {idchk_v}({p_idfn}) "
@@ -5322,7 +5322,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"{p_ins}[{p_ii}]={p_iv} {p_i}={p_ni} "
         f"end "
         f"return {{is_vararg={p_isvararg},params={p_params},updescs={p_updescs},protos={p_protos},consts={p_consts},ins={p_ins}}},{p_i} end "
-        f"local {env_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
+        f"local {env_v}=" + ("{} " if safeenv else "(getfenv and getfenv(0)) or _ENV or _G or {} ")
         + (f"local {p_vmcp}=setmetatable({{}},{{__mode='k'}}) local {p_vmub}=setmetatable({{}},{{__mode='k'}}) local {p_fpool}={{}} " if use_fast else "") +
         f"local function {idchk_v}({p_idfn}) "
         f"return false end "
@@ -5516,7 +5516,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"return {fn_v}(...) "
     )
     return lua
-def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, detect_var=None, key_expr=None, target="luau", fast_vm=False):
+def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, detect_var=None, key_expr=None, target="luau", fast_vm=False, safeenv=False):
     N = gen_name_fn
     prims = _get_vm_dialect_prims(target, N)
     prologue = prims["prologue"]
@@ -6317,7 +6317,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"if {p_hascaps} then break end "
         f"end "
         f"return {{is_vararg={p_isvararg},params={p_params},updescs={p_updescs},protos={p_protos},consts={p_consts},iop={p_iop},ia={p_ia},ib={p_ib},ic={p_ic},{f_hascaps}={p_hascaps}}},{p_i} end "
-        f"local {env_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
+        f"local {env_v}=" + ("{} " if safeenv else "(getfenv and getfenv(0)) or _ENV or _G or {} ")
         + (f"local {p_vmcp}=setmetatable({{}},{{__mode='k'}}) local {p_vmub}=setmetatable({{}},{{__mode='k'}}) " if use_fast else "") +
         f"local function {idchk_v}({p_idfn}) "
         f"return false end "
