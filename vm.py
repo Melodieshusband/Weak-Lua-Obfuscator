@@ -370,7 +370,7 @@ class Scope:
             self.labels = parent.labels
             self.gotos = parent.gotos
         else:
-            self.reg_counter = [0]
+            self.reg_counter = [1]
             self.labels = {}
             self.gotos = []
         self.func_boundary = func_boundary
@@ -2215,7 +2215,7 @@ def _get_vm_dialect_prims(target, gen_name_fn):
         "idiv": idiv_e,
     }
 
-def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, detect_var=None, key_expr=None, target="luau"):
+def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, detect_var=None, key_expr=None, target="luau", fast_vm=True):
     N = gen_name_fn
     prims = _get_vm_dialect_prims(target, N)
     prologue = prims["prologue"]
@@ -2296,6 +2296,21 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
     p_fieldslen = N(); p_fieldsbytes = N(); p_fpos = N()
     p_logops = N(); p_lk = N(); p_lo = N(); p_fdidx = N(); p_fdent = N()
     c_raw_v = N()
+    use_fast = fast_vm and target in ("luau", "roblox")
+    p_hasrb = N(); p_sv = N()
+    p_iop = N(); p_ia = N(); p_ib = N(); p_ic = N(); p_ichk = N(); p_nins2 = N()
+    f_iop = N(); f_ia = N(); f_ib = N(); f_ic = N(); f_ichk = N()
+    p_a_tmp = N(); p_b_tmp = N(); p_c_tmp = N()
+
+    def G(r):
+        if use_fast:
+            return f"(if {p_rb} and {p_rb}[{r}]~=nil then {p_rb}[{r}].v else {p_vr}[{r}])"
+        return f"{p_getreg}({r})"
+
+    def S(r, val):
+        if use_fast:
+            return f"local {p_sv}={val} if {p_rb} and {p_rb}[{r}]~=nil then {p_rb}[{r}].v={p_sv} else {p_vr}[{r}]={p_sv} end "
+        return f"{p_setreg}({r},{val}) "
 
     om = opmap if opmap is not None else _DEFAULT_OPMAP
     def O(name):
@@ -2303,68 +2318,68 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
     def OV(name):
         return om[name][0]
     def _bin_op_variants(symbol, commutative):
+        gb = G(p_b2)
+        gc = G(p_c2)
         variants = [
-            f"{p_setreg}({p_a2},{p_getreg}({p_b2}){symbol}{p_getreg}({p_c2})) ",
-            f"local {p_x}={p_getreg}({p_c2}) {p_setreg}({p_a2},{p_getreg}({p_b2}){symbol}{p_x}) ",
-            f"local {p_x}={p_getreg}({p_b2}) {p_setreg}({p_a2},{p_x}{symbol}{p_getreg}({p_c2})) ",
+            S(p_a2, f"{gb}{symbol}{gc}"),
+            f"local {p_x}={gc} {S(p_a2, f'{gb}{symbol}{p_x}')}",
+            f"local {p_x}={gb} {S(p_a2, f'{p_x}{symbol}{gc}')}",
         ]
         if commutative:
-            variants.append(f"{p_setreg}({p_a2},{p_getreg}({p_c2}){symbol}{p_getreg}({p_b2})) ")
+            variants.append(S(p_a2, f"{gc}{symbol}{gb}"))
         return variants
 
     def _call_op_variants(fn, commutative):
-        gb = f"{p_getreg}({p_b2})"
-        gc = f"{p_getreg}({p_c2})"
+        gb = G(p_b2)
+        gc = G(p_c2)
         variants = [
-            f"{p_setreg}({p_a2},{fn(gb, gc)}) ",
-            f"local {p_x}={gc} {p_setreg}({p_a2},{fn(gb, p_x)}) ",
-            f"local {p_x}={gb} {p_setreg}({p_a2},{fn(p_x, gc)}) ",
+            S(p_a2, fn(gb, gc)),
+            f"local {p_x}={gc} {S(p_a2, fn(gb, p_x))}",
+            f"local {p_x}={gb} {S(p_a2, fn(p_x, gc))}",
         ]
         if commutative:
-            variants.append(f"{p_setreg}({p_a2},{fn(gc, gb)}) ")
+            variants.append(S(p_a2, fn(gc, gb)))
         return variants
 
     def _unary_op_variants(expr_fn):
-        gb = f"{p_getreg}({p_b2})"
+        gb = G(p_b2)
         return [
-            f"{p_setreg}({p_a2},{expr_fn(gb)}) ",
-            f"local {p_x}={gb} {p_setreg}({p_a2},{expr_fn(p_x)}) ",
+            S(p_a2, expr_fn(gb)),
+            f"local {p_x}={gb} {S(p_a2, expr_fn(p_x))}",
         ]
 
     def _logic_and_variants():
-        gb = f"{p_getreg}({p_b2})"
-        gc = f"{p_getreg}({p_c2})"
+        gb = G(p_b2)
+        gc = G(p_c2)
         return [
-            f"if not {gb} then {p_setreg}({p_a2},{gb}) else {p_setreg}({p_a2},{gc}) end ",
-            f"local {p_x}={gb} if {p_x} then {p_setreg}({p_a2},{gc}) else {p_setreg}({p_a2},{p_x}) end ",
+            f"local {p_x}={gb} if not {p_x} then {S(p_a2, p_x)}else {S(p_a2, gc)}end ",
         ]
 
     def _logic_or_variants():
-        gb = f"{p_getreg}({p_b2})"
-        gc = f"{p_getreg}({p_c2})"
+        gb = G(p_b2)
+        gc = G(p_c2)
         return [
-            f"if {gb} then {p_setreg}({p_a2},{gb}) else {p_setreg}({p_a2},{gc}) end ",
-            f"local {p_x}={gb} if {p_x} then {p_setreg}({p_a2},{p_x}) else {p_setreg}({p_a2},{gc}) end ",
+            f"local {p_x}={gb} if {p_x} then {S(p_a2, p_x)}else {S(p_a2, gc)}end ",
         ]
 
     def _eqne_variants(symbol):
-        gb = f"{p_getreg}({p_b2})"
-        gc = f"{p_getreg}({p_c2})"
+        gb = G(p_b2)
+        gc = G(p_c2)
         return [
-            f"{p_setreg}({p_a2},({gb}{symbol}{gc})) ",
-            f"local {p_x}={gc} {p_setreg}({p_a2},({gb}{symbol}{p_x})) ",
-            f"local {p_x}={gb} {p_setreg}({p_a2},({p_x}{symbol}{gc})) ",
-            f"{p_setreg}({p_a2},({gc}{symbol}{gb})) ",
+            S(p_a2, f"({gb}{symbol}{gc})"),
+            f"local {p_x}={gc} {S(p_a2, f'({gb}{symbol}{p_x})')}",
+            f"local {p_x}={gb} {S(p_a2, f'({p_x}{symbol}{gc})')}",
+            S(p_a2, f"({gc}{symbol}{gb})"),
         ]
 
     def _ordered_variants(symbol, mirror_symbol):
-        gb = f"{p_getreg}({p_b2})"
-        gc = f"{p_getreg}({p_c2})"
+        gb = G(p_b2)
+        gc = G(p_c2)
         return [
-            f"{p_setreg}({p_a2},({gb}{symbol}{gc})) ",
-            f"local {p_x}={gc} {p_setreg}({p_a2},({gb}{symbol}{p_x})) ",
-            f"local {p_x}={gb} {p_setreg}({p_a2},({p_x}{symbol}{gc})) ",
-            f"{p_setreg}({p_a2},({gc}{mirror_symbol}{gb})) ",
+            S(p_a2, f"({gb}{symbol}{gc})"),
+            f"local {p_x}={gc} {S(p_a2, f'({gb}{symbol}{p_x})')}",
+            f"local {p_x}={gb} {S(p_a2, f'({p_x}{symbol}{gc})')}",
+            S(p_a2, f"({gc}{mirror_symbol}{gb})"),
         ]
 
     def make_op_body(op_name):
@@ -2481,212 +2496,248 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
             body = make_op_body(op_name)
         elif op_name == "LOAD_CONST":
             body = (
-                f"{p_setreg}({p_a2},{consts_v}[{p_b2}+1]) "
+                S(p_a2, f"{consts_v}[{p_b2}+1]")
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={consts_v}[{p_b2}+1] {p_setreg}({p_a2},{p_x}) "
+                f"local {p_x}={consts_v}[{p_b2}+1] {S(p_a2, p_x)}"
             )
         elif op_name in ("LOAD_VAR", "MOVE"):
             body = (
-                f"{p_setreg}({p_a2},{p_getreg}({p_b2})) "
+                S(p_a2, G(p_b2))
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={p_getreg}({p_b2}) {p_setreg}({p_a2},{p_x}) "
+                f"local {p_x}={G(p_b2)} {S(p_a2, p_x)}"
             )
         elif op_name == "SET_VAR":
             body = (
-                f"{p_setreg}({p_b2},{p_getreg}({p_a2})) "
+                S(p_b2, G(p_a2))
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={p_getreg}({p_a2}) {p_setreg}({p_b2},{p_x}) "
+                f"local {p_x}={G(p_a2)} {S(p_b2, p_x)}"
             )
         elif op_name == "LOAD_GLOBAL":
             body = (
-                f"{p_setreg}({p_a2},{env_v}[{consts_v}[{p_b2}+1]]) "
+                S(p_a2, f"{env_v}[{consts_v}[{p_b2}+1]]")
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={consts_v}[{p_b2}+1] {p_setreg}({p_a2},{env_v}[{p_x}]) "
+                f"local {p_x}={consts_v}[{p_b2}+1] {S(p_a2, f'{env_v}[{p_x}]')}"
             )
         elif op_name == "SET_GLOBAL":
             body = (
-                f"{env_v}[{consts_v}[{p_a2}+1]]={p_getreg}({p_b2}) "
+                f"{env_v}[{consts_v}[{p_a2}+1]]={G(p_b2)} "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={consts_v}[{p_a2}+1] {env_v}[{p_x}]={p_getreg}({p_b2}) "
+                f"local {p_x}={consts_v}[{p_a2}+1] {env_v}[{p_x}]={G(p_b2)} "
             )
         elif op_name == "LOAD_UPVAL":
             body = (
                 f"local {p_x}={ubox_v}[{p_b2}] "
-                f"if {p_x} then {p_setreg}({p_a2},{p_x}.v) else {p_setreg}({p_a2},nil) end "
+                f"if {p_x} then {S(p_a2, f'{p_x}.v')}else {S(p_a2, 'nil')}end "
             )
         elif op_name == "SET_UPVAL":
             body = (
                 f"local {p_x}={ubox_v}[{p_a2}] "
-                f"if {p_x} then {p_x}.v={p_getreg}({p_b2}) end "
+                f"if {p_x} then {p_x}.v={G(p_b2)} end "
             )
         elif op_name == "GET_TABLE":
             body = (
-                f"{p_setreg}({p_a2},{p_getreg}({p_b2})[{p_getreg}({p_c2})]) "
+                S(p_a2, f"{G(p_b2)}[{G(p_c2)}]")
                 if rng.randint(0, 1) == 0 else
-                f"local {p_t}={p_getreg}({p_b2}) local {p_x}={p_getreg}({p_c2}) {p_setreg}({p_a2},{p_t}[{p_x}]) "
+                f"local {p_t}={G(p_b2)} local {p_x}={G(p_c2)} {S(p_a2, f'{p_t}[{p_x}]')}"
             )
         elif op_name == "SET_TABLE":
             body = (
-                f"{p_getreg}({p_a2})[{p_getreg}({p_b2})]={p_getreg}({p_c2}) "
+                f"{G(p_a2)}[{G(p_b2)}]={G(p_c2)} "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_t}={p_getreg}({p_a2}) local {p_x}={p_getreg}({p_b2}) {p_t}[{p_x}]={p_getreg}({p_c2}) "
+                f"local {p_t}={G(p_a2)} local {p_x}={G(p_b2)} {p_t}[{p_x}]={G(p_c2)} "
             )
         elif op_name == "NEW_TABLE":
-            body = f"{p_setreg}({p_a2},{{}}) "
+            body = S(p_a2, "{}")
         elif op_name == "SET_LIST":
-            body = f"{p_getreg}({p_a2})[{consts_v}[{p_b2}+1]]={p_getreg}({p_c2}) "
+            body = f"{G(p_a2)}[{consts_v}[{p_b2}+1]]={G(p_c2)} "
         elif op_name == "SET_LIST_MULTI":
             body = (
                 f"local {p_jj}={p_b2} local {p_kk}={consts_v}[{p_c2}+1] "
-                f"local {p_t}={p_getreg}({p_a2}) "
-                f"while {p_jj}<{p_vtop} do {p_t}[{p_kk}]={p_getreg}({p_jj}) {p_kk}={p_kk}+1 {p_jj}={p_jj}+1 end "
+                f"local {p_t}={G(p_a2)} "
+                f"while {p_jj}<{p_vtop} do {p_t}[{p_kk}]={G(p_jj)} {p_kk}={p_kk}+1 {p_jj}={p_jj}+1 end "
             )
         elif op_name == "GET_FIELD":
             body = (
-                f"{p_setreg}({p_a2},{p_getreg}({p_b2})[{consts_v}[{p_c2}+1]]) "
+                S(p_a2, f"{G(p_b2)}[{consts_v}[{p_c2}+1]]")
                 if rng.randint(0, 1) == 0 else
-                f"local {p_t}={p_getreg}({p_b2}) {p_setreg}({p_a2},{p_t}[{consts_v}[{p_c2}+1]]) "
+                f"local {p_t}={G(p_b2)} {S(p_a2, f'{p_t}[{consts_v}[{p_c2}+1]]')}"
             )
         elif op_name == "SET_FIELD":
             body = (
-                f"{p_getreg}({p_a2})[{consts_v}[{p_b2}+1]]={p_getreg}({p_c2}) "
+                f"{G(p_a2)}[{consts_v}[{p_b2}+1]]={G(p_c2)} "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_t}={p_getreg}({p_a2}) {p_t}[{consts_v}[{p_b2}+1]]={p_getreg}({p_c2}) "
+                f"local {p_t}={G(p_a2)} {p_t}[{consts_v}[{p_b2}+1]]={G(p_c2)} "
             )
         elif op_name == "JUMP":
             body = f"{p_pc}={p_a2}+1 " if rng.randint(0, 1) == 0 else f"{p_pc}=1+{p_a2} "
         elif op_name == "JUMP_REG":
-            body = f"{p_pc}=({p_getreg}({p_a2}) or #{p_ins})+1 "
+            body = f"{p_pc}=({G(p_a2)} or {p_nins2})+1 "
         elif op_name in ("JUMP_FALSE", "JUMP_FALSE_NK"):
             body = (
-                f"if not {p_getreg}({p_a2}) then {p_pc}={p_b2}+1 end "
+                f"if not {G(p_a2)} then {p_pc}={p_b2}+1 end "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={p_getreg}({p_a2}) if not {p_x} then {p_pc}={p_b2}+1 end "
+                f"local {p_x}={G(p_a2)} if not {p_x} then {p_pc}={p_b2}+1 end "
             )
         elif op_name in ("JUMP_TRUE", "JUMP_TRUE_NK"):
             body = (
-                f"if {p_getreg}({p_a2}) then {p_pc}={p_b2}+1 end "
+                f"if {G(p_a2)} then {p_pc}={p_b2}+1 end "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={p_getreg}({p_a2}) if {p_x} then {p_pc}={p_b2}+1 end "
+                f"local {p_x}={G(p_a2)} if {p_x} then {p_pc}={p_b2}+1 end "
             )
         elif op_name == "CALL":
+            a2p1, a2p2, a2p3 = f"{p_a2}+1", f"{p_a2}+2", f"{p_a2}+3"
+            g1, g2, g3 = G(a2p1), G(a2p2), G(a2p3)
             body = (
-                f"local {p_fnv}={p_getreg}({p_a2}) local {p_nargs2}={p_b2} local {p_nret}={p_c2} "
+                f"local {p_fnv}={G(p_a2)} local {p_nargs2}={p_b2} local {p_nret}={p_c2} "
+                f"{p_exec_canary}=0 "
+                f"if type({p_fnv})=='function' or type({p_fnv})=='table' or type({p_fnv})=='userdata' then "
+                f"if {p_nret}==1 and {p_nargs2}==0 then {S(p_a2, f'{p_fnv}()')}"
+                f"elseif {p_nret}==1 and {p_nargs2}==1 then {S(p_a2, f'{p_fnv}({g1})')}"
+                f"elseif {p_nret}==1 and {p_nargs2}==2 then {S(p_a2, f'{p_fnv}({g1},{g2})')}"
+                f"elseif {p_nret}==1 and {p_nargs2}==3 then {S(p_a2, f'{p_fnv}({g1},{g2},{g3})')}"
+                f"elseif {p_nret}==0 and {p_nargs2}==0 then {p_fnv}() "
+                f"elseif {p_nret}==0 and {p_nargs2}==1 then {p_fnv}({g1}) "
+                f"elseif {p_nret}==0 and {p_nargs2}==2 then {p_fnv}({g1},{g2}) "
+                f"elseif {p_nret}==0 and {p_nargs2}==3 then {p_fnv}({g1},{g2},{g3}) "
+                f"else "
                 f"local {p_callargs}={{}} local {p_ncallargs}=0 "
                 f"if {p_nargs2}==255 then "
-                f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={p_getreg}({p_jj}) {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
+                f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={G(p_jj)} {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
                 f"{p_ncallargs}={p_kk}-1 "
-                f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}={p_nargs2} end "
-                f"if type({p_fnv})=='function' or type({p_fnv})=='table' or type({p_fnv})=='userdata' then "
-                f"if {idchk_v}({p_fnv}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
+                f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={G(f'{p_a2}+{p_jj}')} end {p_ncallargs}={p_nargs2} end "
                 f"local {p_res}={pack_v}({p_fnv}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
                 f"if {p_nret}==255 then "
-                f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
+                f"for {p_jj}=1,{p_res}.n do {S(f'{p_a2}+{p_jj}-1', f'{p_res}[{p_jj}]')}end "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
                 f"{p_vtop}={p_a2}+{p_res}.n "
-                f"elseif {p_nret}>0 then {p_setreg}({p_a2},{p_res}[1]) end "
+                f"elseif {p_nret}>0 then {S(p_a2, f'{p_res}[1]')}end "
+                f"end "
                 f"else error('attempt to call a '..type({p_fnv})..' value',0) end "
             )
         elif op_name == "CALL_METHOD":
+            a2p1, a2p2 = f"{p_a2}+1", f"{p_a2}+2"
+            g1, g2 = G(a2p1), G(a2p2)
             body = (
-                f"local {p_objv}={p_getreg}({p_a2}) local {p_mkey}={consts_v}[{p_b2}+1] "
+                f"local {p_objv}={G(p_a2)} local {p_mkey}={consts_v}[{p_b2}+1] "
                 f"local {p_rawc}={p_c2} local {p_multi}=false "
                 f"if {p_rawc}>=256 then {p_multi}=true {p_rawc}={p_rawc}-256 end "
                 f"local {p_nargs2}={p_rawc} "
                 f"local {p_mfn}={p_objv}[{p_mkey}] "
+                f"{p_exec_canary}=0 "
+                f"if type({p_mfn})=='function' then "
+                f"if not {p_multi} and {p_nargs2}==0 then {S(p_a2, f'{p_mfn}({p_objv})')}"
+                f"elseif not {p_multi} and {p_nargs2}==1 then {S(p_a2, f'{p_mfn}({p_objv},{g1})')}"
+                f"elseif not {p_multi} and {p_nargs2}==2 then {S(p_a2, f'{p_mfn}({p_objv},{g1},{g2})')}"
+                f"else "
                 f"local {p_callargs}={{{p_objv}}} local {p_ncallargs}=1 "
                 f"if {p_nargs2}==255 then "
-                f"local {p_jj}={p_a2}+1 local {p_kk}=2 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={p_getreg}({p_jj}) {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
+                f"local {p_jj}={p_a2}+1 local {p_kk}=2 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={G(p_jj)} {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
                 f"{p_ncallargs}={p_kk}-1 "
-                f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}+1]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}=1+{p_nargs2} end "
-                f"if type({p_mfn})=='function' then "
-                f"if {idchk_v}({p_mfn}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
+                f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}+1]={G(f'{p_a2}+{p_jj}')} end {p_ncallargs}=1+{p_nargs2} end "
                 f"local {p_res}={pack_v}({p_mfn}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
                 f"if {p_multi} then "
-                f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
+                f"for {p_jj}=1,{p_res}.n do {S(f'{p_a2}+{p_jj}-1', f'{p_res}[{p_jj}]')}end "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
                 f"{p_vtop}={p_a2}+{p_res}.n "
-                f"elseif {p_res}.n>=1 then {p_setreg}({p_a2},{p_res}[1]) else {p_setreg}({p_a2},nil) end "
+                f"elseif {p_res}.n>=1 then {S(p_a2, f'{p_res}[1]')}else {S(p_a2, 'nil')}end "
+                f"end "
                 f"else error('attempt to call a '..type({p_mfn})..' value',0) end "
             )
         elif op_name == "RETURN":
             body = (
                 f"local {p_rbb}={p_a2} local {p_nret}={p_b2} "
-                f"if {p_nret}==1 then local {p_res}={p_getreg}({p_rbb}) for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return {p_res} "
-                f"elseif {p_nret}==0 then for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return "
+                f"if {p_nret}==1 then return {G(p_rbb)} "
+                f"elseif {p_nret}==0 then return "
                 f"elseif {p_nret}==255 then "
                 f"local {p_res}={{}} local {p_jj}=0 "
-                f"while {p_rbb}+{p_jj}<{p_vtop} do {p_res}[{p_jj}+1]={p_getreg}({p_rbb}+{p_jj}) {p_jj}={p_jj}+1 end "
-                f"for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end "
+                f"while {p_rbb}+{p_jj}<{p_vtop} do {p_res}[{p_jj}+1]={G(f'{p_rbb}+{p_jj}')} {p_jj}={p_jj}+1 end "
                 f"return {unpack_v}({p_res}) "
-                f"else local {p_res}={{}} for {p_jj}=0,{p_nret}-1 do {p_res}[{p_jj}+1]={p_getreg}({p_rbb}+{p_jj}) end "
-                f"for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end "
+                f"else local {p_res}={{}} for {p_jj}=0,{p_nret}-1 do {p_res}[{p_jj}+1]={G(f'{p_rbb}+{p_jj}')} end "
                 f"return {unpack_v}({p_res}) end "
             )
         elif op_name == "RETURN_NONE":
-            body = f"for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return "
+            body = f"return "
         elif op_name == "VARARG":
             body = (
                 f"local {p_nret}={p_b2} "
-                f"if {p_nret}==255 then for {p_jj}=1,{p_van} do {p_setreg}({p_a2}+{p_jj}-1,{p_va}[{p_jj}]) end "
-                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_van} and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
+                f"if {p_nret}==255 then for {p_jj}=1,{p_van} do {S(f'{p_a2}+{p_jj}-1', f'{p_va}[{p_jj}]')}end "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_van} and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
                 f"{p_vtop}={p_a2}+{p_van} "
-                f"elseif {p_nret}==1 then {p_setreg}({p_a2},{p_va}[1]) end "
+                f"elseif {p_nret}==1 then {S(p_a2, f'{p_va}[1]')}end "
             )
         elif op_name == "CLOSURE":
-            body = (
-                f"local {p_cp}={protos_v}[{p_b2}+1] "
-                f"local {p_childubox}={{}} "
-                f"for {p_ii}=1,#{p_cp}.{f_up} do "
-                f"local {p_ud}={p_cp}.{f_up}[{p_ii}] "
-                f"if {p_ud}.kind==0 then {p_childubox}[{p_ii}-1]={p_boxreg}({p_ud}.idx) "
-                f"else {p_childubox}[{p_ii}-1]={ubox_v}[{p_ud}.idx] end "
-                f"end "
-                f"{p_setreg}({p_a2},function(...) return {exec_v}({p_cp},{p_childubox},...) end) "
-            )
+            if use_fast:
+                body = (
+                    f"local {p_cp}={protos_v}[{p_b2}+1] "
+                    f"local {p_childubox}={{}} "
+                    f"for {p_ii}=1,#{p_cp}.{f_up} do "
+                    f"local {p_ud}={p_cp}.{f_up}[{p_ii}] "
+                    f"if {p_ud}.kind==0 then "
+                    f"if not {p_rb} then {p_rb}={{}} end local {p_x}={p_rb}[{p_ud}.idx] "
+                    f"if {p_x}==nil then {p_x}={{v={p_vr}[{p_ud}.idx]}} {p_rb}[{p_ud}.idx]={p_x} end "
+                    f"{p_childubox}[{p_ii}-1]={p_x} "
+                    f"else {p_childubox}[{p_ii}-1]={ubox_v}[{p_ud}.idx] end "
+                    f"end "
+                    f"{S(p_a2, f'function(...) return {exec_v}({p_cp},{p_childubox},...) end')}"
+                )
+            else:
+                body = (
+                    f"local {p_cp}={protos_v}[{p_b2}+1] "
+                    f"local {p_childubox}={{}} "
+                    f"for {p_ii}=1,#{p_cp}.{f_up} do "
+                    f"local {p_ud}={p_cp}.{f_up}[{p_ii}] "
+                    f"if {p_ud}.kind==0 then {p_childubox}[{p_ii}-1]={p_boxreg}({p_ud}.idx) "
+                    f"else {p_childubox}[{p_ii}-1]={ubox_v}[{p_ud}.idx] end "
+                    f"end "
+                    f"{S(p_a2, f'function(...) return {exec_v}({p_cp},{p_childubox},...) end')}"
+                )
         elif op_name == "FOR_PREP":
             body = (
-                f"local {p_iv}={p_getreg}({p_a2}) local {p_lim}={p_getreg}({p_a2}+1) local {p_st}={p_getreg}({p_a2}+2) "
+                f"local {p_iv}={G(p_a2)} local {p_lim}={G(f'{p_a2}+1')} local {p_st}={G(f'{p_a2}+2')} "
                 f"if not(({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim})) then {p_pc}={p_b2}+1 "
-                f"else {p_setreg}({p_a2}+3,{p_iv}) end "
+                f"else {S(f'{p_a2}+3', p_iv)}end "
             )
         elif op_name == "FOR_LOOP":
             body = (
-                f"local {p_iv}={p_getreg}({p_a2}+3)+{p_getreg}({p_a2}+2) "
-                f"local {p_lim}={p_getreg}({p_a2}+1) local {p_st}={p_getreg}({p_a2}+2) "
-                f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {p_setreg}({p_a2}+3,{p_iv}) {p_pc}={p_b2}+1 end "
+                f"local {p_iv}={G(f'{p_a2}+3')}+{G(f'{p_a2}+2')} "
+                f"local {p_lim}={G(f'{p_a2}+1')} local {p_st}={G(f'{p_a2}+2')} "
+                f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {S(f'{p_a2}+3', p_iv)}{p_pc}={p_b2}+1 end "
             )
         elif op_name == "TFOR_CALL":
             body = (
-                f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
-        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) elseif type({p_itf})=='table' then {p_itf},{p_stt},{p_ctl}=next,{p_itf},nil end {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end "
-                f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
-                f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
+                f"local {p_itf}={G(p_a2)} local {p_stt}={G(f'{p_a2}+1')} local {p_ctl}={G(f'{p_a2}+2')} "
+                f"{p_exec_canary}=0 "
+                f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) elseif type({p_itf})=='table' then {p_itf},{p_stt},{p_ctl}=next,{p_itf},nil end {S(p_a2, p_itf)}{S(f'{p_a2}+1', p_stt)}{S(f'{p_a2}+2', p_ctl)}end "
+                f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {S(f'{p_a2}+3', p_r1)}{S(f'{p_a2}+2', p_r1)}"
+                f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {S(f'{p_a2}+4', p_r2)}{S(f'{p_a2}+3', p_r1)}{S(f'{p_a2}+2', p_r1)}"
                 f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
-                f"for {p_jj}=1,{p_c2} do {p_setreg}({p_a2}+2+{p_jj},{p_res}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+2,{p_res}[1]) end "
+                f"for {p_jj}=1,{p_c2} do {S(f'{p_a2}+2+{p_jj}', f'{p_res}[{p_jj}]')}end "
+                f"{S(f'{p_a2}+2', f'{p_res}[1]')}end "
             )
         elif op_name == "TFOR_LOOP":
-            body = f"if {p_getreg}({p_a2})==nil then {p_pc}={p_b2}+1 end "
+            body = f"if {G(p_a2)}==nil then {p_pc}={p_b2}+1 end "
         elif op_name == "CLOSE_UPVAL":
-            body = f"local {p_x}={p_rb}[{p_a2}] if {p_x}~=nil then {p_vr}[{p_a2}]={p_x}.v {p_rb}[{p_a2}]=nil end "
+            if use_fast:
+                body = f"if {p_rb} then local {p_x}={p_rb}[{p_a2}] if {p_x}~=nil then {p_vr}[{p_a2}]={p_x}.v {p_rb}[{p_a2}]=nil end end "
+            else:
+                body = f"local {p_x}={p_rb}[{p_a2}] if {p_x}~=nil then {p_vr}[{p_a2}]={p_x}.v {p_rb}[{p_a2}]=nil end "
         else:
             body = f"{trap_fn_v}() "
-        if op_name not in ("RETURN", "RETURN_NONE") and rng.random() < 0.35:
+        if not fast_vm and op_name not in ("RETURN", "RETURN_NONE") and rng.random() < 0.35:
             body = f"if {p_pc}>=1 then {body}end "
         return body
 
     def build_decoy_handler():
         kind = rng.randint(0, 4)
         if kind == 0:
-            return f"local {p_x}={p_getreg}({p_b2}) {p_setreg}({p_a2},{p_x}) "
+            return f"local {p_x}={G(p_b2)} {S(p_a2, p_x)}"
         elif kind == 1:
-            return f"local {p_x}={consts_v}[{p_b2}+1] {p_setreg}({p_a2},{p_x}) "
+            return f"local {p_x}={consts_v}[{p_b2}+1] {S(p_a2, p_x)}"
         elif kind == 2:
-            return f"if not {p_getreg}({p_a2}) then {p_pc}={p_b2}+1 end "
+            return f"if not {G(p_a2)} then {p_pc}={p_b2}+1 end "
         elif kind == 3:
-            return f"{p_setreg}({p_a2},({p_getreg}({p_b2}) or 0)+({p_getreg}({p_c2}) or 0)) "
-        return f"local {p_t}={p_getreg}({p_b2}) if type({p_t})=='table' then {p_setreg}({p_a2},{p_t}[{p_c2}]) end "
+            return S(p_a2, f"({G(p_b2)} or 0)+({G(p_c2)} or 0)")
+        return f"local {p_t}={G(p_b2)} if type({p_t})=='table' then {S(p_a2, f'{p_t}[{p_c2}]')}end "
 
     trap_fn_v = gen_name_fn()
     dispatch_items = []
@@ -2702,26 +2753,16 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         n = len(items)
         if n == 0:
             return f"{trap_fn_v}() "
-        if n <= 12:
+        if n <= 3:
             parts = []
             for idx_item, (o_val, b_code) in enumerate(items):
                 kw = "if" if idx_item == 0 else "elseif"
                 parts.append(f"{kw} {p_op2}=={o_val} then {b_code}")
             parts.append(f"else {trap_fn_v}() end ")
             return "".join(parts)
-        chunk_size = max(8, (n + 7) // 8)
-        chunks = [items[i:i + chunk_size] for i in range(0, n, chunk_size)]
-        parts = []
-        for idx_c, ch in enumerate(chunks):
-            if idx_c == 0:
-                pivot = chunks[1][0][0]
-                parts.append(f"if {p_op2}<{pivot} then {build_bst(ch)}")
-            elif idx_c < len(chunks) - 1:
-                pivot = chunks[idx_c + 1][0][0]
-                parts.append(f"elseif {p_op2}<{pivot} then {build_bst(ch)}")
-            else:
-                parts.append(f"else {build_bst(ch)}end ")
-        return "".join(parts)
+        mid = n // 2
+        pivot = items[mid][0]
+        return f"if {p_op2}<{pivot} then {build_bst(items[:mid])}else {build_bst(items[mid:])}end "
 
     dispatch_tree = build_bst(dispatch_items)
 
@@ -2833,7 +2874,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         f"local {p_a},{p_b},{p_cc}=nil,nil,nil "
         f"local {p_o}={p_op} "
         f"{ldi_cases()} "
-        f"return {{{p_op},{p_a},{p_b},{p_cc},{chk_v}({p_op},{p_a},{p_b},{p_cc})}},{p_i} end "
+        f"return {p_a},{p_b},{p_cc},{p_i} end "
         f"local function {ldp_v}({p_d},{p_i}) "
         f"local {p_isvararg}={p_d}[{p_i}]==1 local {p_params}={p_d}[{p_i}+1] {p_i}={p_i}+2 "
         f"local {p_nupvals} {p_nupvals},{p_i}={uv_v}({p_d},{p_i}) "
@@ -2866,7 +2907,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         f"local {p_cbi}=1 "
         f"local {c_raw_v}={{}} "
         f"for {p_ci}=1,{p_nconsts} do local {p_cv},{p_ni}={ldc_v}({p_cbb},{p_cbi}) {c_raw_v}[{p_ci}]={p_cv} {p_cbi}={p_ni} end "
-        f"local {p_consts}=setmetatable({{}},{{__index={c_raw_v},__newindex=function() error({_hidden_str_lit('Melodie: constant pool is protected and read-only', rng)},0) end,__tostring=function() return {_hidden_str_lit('Melodie: encrypted constant container', rng)} end,__metatable=false}}) "
+        f"local {p_consts}=" + (f"table.freeze({c_raw_v}) " if use_fast else f"setmetatable({{}},{{__index={c_raw_v},__newindex=function() error({_hidden_str_lit('Melodie: constant pool is protected and read-only', rng)},0) end,__tostring=function() return {_hidden_str_lit('Melodie: encrypted constant container', rng)} end,__metatable=false}}) ") +
         f"local {p_nins} {p_nins},{p_i}={euv_v}({p_d},{p_i}) "
         f"local {p_trapidx} {p_trapidx},{p_i}={uv_v}({p_d},{p_i}) "
         f"local {p_pseed2}={p_d}[{p_i}] {p_i}={p_i}+1 "
@@ -2948,48 +2989,69 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         f"{p_lk}={p_lk}+1 "
         f"end "
         f"end "
-        f"local {p_ins}={{}} "
+        f"local {p_iop}={{}} local {p_ia}={{}} local {p_ib}={{}} local {p_ic}={{}} local {p_ichk}={{}} "
         f"for {p_ii}=1,{p_nins} do "
         f"local {p_lo}={p_logops}[{p_ii}] "
         f"if {p_lo}.fromdict then "
-        f"{p_ins}[{p_ii}]={{{p_lo}.op,{p_lo}.a,{p_lo}.b,{p_lo}.c,{chk_v}({p_lo}.op,{p_lo}.a,{p_lo}.b,{p_lo}.c)}} "
+        f"{p_iop}[{p_ii}]={p_lo}.op {p_ia}[{p_ii}]={p_lo}.a {p_ib}[{p_ii}]={p_lo}.b {p_ic}[{p_ii}]={p_lo}.c "
+        f"{p_ichk}[{p_ii}]={chk_v}({p_lo}.op,{p_lo}.a,{p_lo}.b,{p_lo}.c) "
         f"else "
-        f"local {p_iv},{p_ni}={ldi_v}({p_fieldsbytes},{p_fpos},{p_lo}.op) "
-        f"{p_ins}[{p_ii}]={p_iv} {p_fpos}={p_ni} "
+        f"local {p_a_tmp},{p_b_tmp},{p_c_tmp},{p_ni}={ldi_v}({p_fieldsbytes},{p_fpos},{p_lo}.op) "
+        f"{p_iop}[{p_ii}]={p_lo}.op {p_ia}[{p_ii}]={p_a_tmp} {p_ib}[{p_ii}]={p_b_tmp} {p_ic}[{p_ii}]={p_c_tmp} "
+        f"{p_ichk}[{p_ii}]={chk_v}({p_lo}.op,{p_a_tmp},{p_b_tmp},{p_c_tmp}) "
+        f"{p_fpos}={p_ni} "
         f"end "
         f"end "
-        f"return {{{f_va}={p_isvararg},{f_pr}={p_params},{f_up}={p_updescs},{f_pt}={p_protos},{f_ct}={p_consts},{f_in}={p_ins},{f_trap}={p_trapidx}}},{p_i} end "
+        f"return {{{f_va}={p_isvararg},{f_pr}={p_params},{f_up}={p_updescs},{f_pt}={p_protos},{f_ct}={p_consts},{f_iop}={p_iop},{f_ia}={p_ia},{f_ib}={p_ib},{f_ic}={p_ic},{f_ichk}={p_ichk},{f_trap}={p_trapidx}}},{p_i} end "
         f"local {env_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
+        f"local {p_ti}=os and type(os.clock)=='function' and os.clock or (type(tick)=='function' and tick) or nil "
         f"local function {idchk_v}({p_idfn}) "
         f"return false end "
 
         f"local function {exec_v}({p_proto},{ubox_v},...) "
         f"local {p_vr}={{}} "
-        f"local {p_rb}={{}} "
-        f"local {p_vtop}=0 "
+        + (f"local {p_rb} " if use_fast else f"local {p_rb}={{}} ")
+        + f"local {p_vtop}=0 "
+        f"local {p_va} "
+        f"local {p_van}=0 "
+        f"local {p_np}={p_proto}.{f_pr} "
+        f"if {p_proto}.{f_va} then "
         f"local {args_v}={{...}} "
         f"local {nargs_v}=select('#',...) "
-        f"local {p_va}={{}} "
-        f"local {p_van}=0 "
-        f"if {p_proto}.{f_va} then "
-        f"for {i_v}={p_proto}.{f_pr}+1,{nargs_v} do {p_va}[{i_v}-{p_proto}.{f_pr}]={args_v}[{i_v}] end "
-        f"{p_van}={nargs_v}-{p_proto}.{f_pr} if {p_van}<0 then {p_van}=0 end "
+        f"{p_va}={{}} "
+        f"for {i_v}={p_np}+1,{nargs_v} do {p_va}[{i_v}-{p_np}]={args_v}[{i_v}] end "
+        f"{p_van}={nargs_v}-{p_np} if {p_van}<0 then {p_van}=0 end "
+        f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
+        f"else "
+        f"if {p_np}==1 then {p_vr}[1]=... "
+        f"elseif {p_np}==2 then {p_vr}[1],{p_vr}[2]=... "
+        f"elseif {p_np}==3 then {p_vr}[1],{p_vr}[2],{p_vr}[3]=... "
+        f"elseif {p_np}==4 then {p_vr}[1],{p_vr}[2],{p_vr}[3],{p_vr}[4]=... "
+        f"elseif {p_np}>4 then "
+        f"local {args_v}={{...}} "
+        f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
         f"end "
-        f"for {i_v}=1,{p_proto}.{f_pr} do {p_vr}[{i_v}-1]={args_v}[{i_v}] end "
+        f"end "
         f"local {consts_v}={p_proto}.{f_ct} "
-        f"local {p_ins}={p_proto}.{f_in} "
+        f"local {p_iop}={p_proto}.{f_iop} "
+        f"local {p_ia}={p_proto}.{f_ia} "
+        f"local {p_ib}={p_proto}.{f_ib} "
+        f"local {p_ic}={p_proto}.{f_ic} "
+        f"local {p_ichk}={p_proto}.{f_ichk} "
+        f"local {p_nins2}=#{p_iop} "
         f"local {protos_v}={p_proto}.{f_pt} "
-        f"local function {p_getreg}({p_regparam}) local {p_x}={p_rb}[{p_regparam}] if {p_x}~=nil then return {p_x}.v end return {p_vr}[{p_regparam}] end "
-        f"local function {p_setreg}({p_regparam},{p_val}) local {p_x}={p_rb}[{p_regparam}] if {p_x}~=nil then {p_x}.v={p_val} else {p_vr}[{p_regparam}]={p_val} end end "
-        f"local function {p_boxreg}({p_regparam}) "
-        f"local {p_x}={p_rb}[{p_regparam}] "
-        f"if {p_x}==nil then {p_x}={{v={p_vr}[{p_regparam}]}} {p_rb}[{p_regparam}]={p_x} end "
-        f"return {p_x} end "
+        + ("" if use_fast else
+           f"local function {p_getreg}({p_regparam}) local {p_x}={p_rb}[{p_regparam}] if {p_x}~=nil then return {p_x}.v end return {p_vr}[{p_regparam}] end "
+           f"local function {p_setreg}({p_regparam},{p_val}) local {p_x}={p_rb}[{p_regparam}] if {p_x}~=nil then {p_x}.v={p_val} else {p_vr}[{p_regparam}]={p_val} end end "
+           f"local function {p_boxreg}({p_regparam}) "
+           f"local {p_x}={p_rb}[{p_regparam}] "
+           f"if {p_x}==nil then {p_x}={{v={p_vr}[{p_regparam}]}} {p_rb}[{p_regparam}]={p_x} end "
+           f"return {p_x} end "
+        ) +
         f"local {p_pc}=1 "
-        f"local {p_ti}=os and type(os.clock)=='function' and os.clock or (type(tick)=='function' and tick) or nil "
         f"local {p_canary_ok}={p_ti} and {p_ti}() or 0 "
         f"local {p_exec_canary}=0 "
-        f"while {p_pc}<=#{p_ins} do "
+        f"while {p_pc}<={p_nins2} do "
         + (
             f"if {detect_var} then "
             f"local {p_tj1}={rng.randint(1000,9999)} "
@@ -2999,36 +3061,60 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
             f"end "
             if detect_var else ""
         ) +
-        f"local {p_rd}={p_ins}[{p_pc}] "
-        f"local {p_op2}={p_rd}[1] local {p_a2}={p_rd}[2] local {p_b2}={p_rd}[3] local {p_c2}={p_rd}[4] "
-        f"local {p_chk}={p_rd}[5] "
-        f"if {p_chk}~=nil and {p_chk}~={chk_v}({p_op2},{p_a2},{p_b2},{p_c2}) then "
-        f"if {p_proto}.{f_trap}~=nil then "
-        f"{p_op2}={OV('JUMP')} {p_a2}={p_proto}.{f_trap} {p_b2}=nil {p_c2}=nil "
-        f"else "
-        f"{p_op2}={OV('RETURN_NONE')} {p_a2}=0 {p_b2}=nil {p_c2}=nil "
-        f"end "
-        f"end "
-        f"{p_exec_canary}={p_exec_canary}+1 "
-        f"if {O('CALL')} or {O('CALL_METHOD')} or {O('TFOR_CALL')} then "
-        f"{p_canary_ok}={p_ti} and {p_ti}() or {p_canary_ok} "
-        f"{p_exec_canary}=0 "
-        f"elseif {p_exec_canary}>={canary_window} then "
-        f"local {p_cnow}={p_ti} and {p_ti}() or {p_canary_ok} "
-        f"if {p_ti} and ({p_cnow}-{p_canary_ok})>{canary_budget} then "
-        f"if {p_proto}.{f_trap}~=nil then "
-        f"{p_op2}={OV('JUMP')} {p_a2}={p_proto}.{f_trap} {p_b2}=nil {p_c2}=nil "
-        f"else "
-        f"{p_op2}={OV('RETURN_NONE')} {p_a2}=0 {p_b2}=nil {p_c2}=nil "
-        f"end "
-        f"end "
-        f"{p_canary_ok}={p_cnow} "
-        f"{p_exec_canary}=0 "
-        f"end "
+        f"local {p_op2}={p_iop}[{p_pc}] local {p_a2}={p_ia}[{p_pc}] local {p_b2}={p_ib}[{p_pc}] local {p_c2}={p_ic}[{p_pc}] "
+        + (
+            (
+                f"local {p_chk}={p_ichk}[{p_pc}] "
+                f"if {p_chk}~=nil and {p_chk}~={chk_v}({p_op2},{p_a2},{p_b2},{p_c2}) then "
+                f"if {p_proto}.{f_trap}~=nil then "
+                f"{p_op2}={OV('JUMP')} {p_a2}={p_proto}.{f_trap} {p_b2}=nil {p_c2}=nil "
+                f"else "
+                f"{p_op2}={OV('RETURN_NONE')} {p_a2}=0 {p_b2}=nil {p_c2}=nil "
+                f"end "
+                f"end "
+                f"{p_exec_canary}={p_exec_canary}+1 "
+                f"if {O('CALL')} or {O('CALL_METHOD')} or {O('TFOR_CALL')} then "
+                f"{p_canary_ok}={p_ti} and {p_ti}() or {p_canary_ok} "
+                f"{p_exec_canary}=0 "
+                f"elseif {p_exec_canary}>={canary_window} then "
+                f"local {p_cnow}={p_ti} and {p_ti}() or {p_canary_ok} "
+                f"if {p_ti} and ({p_cnow}-{p_canary_ok})>{canary_budget} then "
+                f"if {p_proto}.{f_trap}~=nil then "
+                f"{p_op2}={OV('JUMP')} {p_a2}={p_proto}.{f_trap} {p_b2}=nil {p_c2}=nil "
+                f"else "
+                f"{p_op2}={OV('RETURN_NONE')} {p_a2}=0 {p_b2}=nil {p_c2}=nil "
+                f"end "
+                f"end "
+                f"{p_canary_ok}={p_cnow} "
+                f"{p_exec_canary}=0 "
+                f"end "
+            ) if not fast_vm else (
+                f"{p_exec_canary}={p_exec_canary}+1 "
+                f"if {p_exec_canary}>={canary_window} then "
+                f"local {p_chk}={p_ichk}[{p_pc}] "
+                f"if {p_chk}~=nil and {p_chk}~={chk_v}({p_op2},{p_a2},{p_b2},{p_c2}) then "
+                f"if {p_proto}.{f_trap}~=nil then "
+                f"{p_op2}={OV('JUMP')} {p_a2}={p_proto}.{f_trap} {p_b2}=nil {p_c2}=nil "
+                f"else "
+                f"{p_op2}={OV('RETURN_NONE')} {p_a2}=0 {p_b2}=nil {p_c2}=nil "
+                f"end "
+                f"end "
+                f"local {p_cnow}={p_ti} and {p_ti}() or {p_canary_ok} "
+                f"if {p_ti} and ({p_cnow}-{p_canary_ok})>{canary_budget} then "
+                f"if {p_proto}.{f_trap}~=nil then "
+                f"{p_op2}={OV('JUMP')} {p_a2}={p_proto}.{f_trap} {p_b2}=nil {p_c2}=nil "
+                f"else "
+                f"{p_op2}={OV('RETURN_NONE')} {p_a2}=0 {p_b2}=nil {p_c2}=nil "
+                f"end "
+                f"end "
+                f"{p_canary_ok}={p_cnow} "
+                f"{p_exec_canary}=0 "
+                f"end "
+            )
+        ) +
         f"{p_pc}={p_pc}+1 "
         f"{dispatch_tree}"
         f"end "
-        f"for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end "
         f"end "
 
         f"local {fn_v} "
@@ -3202,212 +3288,248 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
             body = make_op_body(op_name)
         elif op_name == "LOAD_CONST":
             body = (
-                f"{p_setreg}({p_a2},{consts_v}[{p_b2}+1]) "
+                S(p_a2, f"{consts_v}[{p_b2}+1]")
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={consts_v}[{p_b2}+1] {p_setreg}({p_a2},{p_x}) "
+                f"local {p_x}={consts_v}[{p_b2}+1] {S(p_a2, p_x)}"
             )
         elif op_name in ("LOAD_VAR", "MOVE"):
             body = (
-                f"{p_setreg}({p_a2},{p_getreg}({p_b2})) "
+                S(p_a2, G(p_b2))
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={p_getreg}({p_b2}) {p_setreg}({p_a2},{p_x}) "
+                f"local {p_x}={G(p_b2)} {S(p_a2, p_x)}"
             )
         elif op_name == "SET_VAR":
             body = (
-                f"{p_setreg}({p_b2},{p_getreg}({p_a2})) "
+                S(p_b2, G(p_a2))
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={p_getreg}({p_a2}) {p_setreg}({p_b2},{p_x}) "
+                f"local {p_x}={G(p_a2)} {S(p_b2, p_x)}"
             )
         elif op_name == "LOAD_GLOBAL":
             body = (
-                f"{p_setreg}({p_a2},{env_v}[{consts_v}[{p_b2}+1]]) "
+                S(p_a2, f"{env_v}[{consts_v}[{p_b2}+1]]")
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={consts_v}[{p_b2}+1] {p_setreg}({p_a2},{env_v}[{p_x}]) "
+                f"local {p_x}={consts_v}[{p_b2}+1] {S(p_a2, f'{env_v}[{p_x}]')}"
             )
         elif op_name == "SET_GLOBAL":
             body = (
-                f"{env_v}[{consts_v}[{p_a2}+1]]={p_getreg}({p_b2}) "
+                f"{env_v}[{consts_v}[{p_a2}+1]]={G(p_b2)} "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={consts_v}[{p_a2}+1] {env_v}[{p_x}]={p_getreg}({p_b2}) "
+                f"local {p_x}={consts_v}[{p_a2}+1] {env_v}[{p_x}]={G(p_b2)} "
             )
         elif op_name == "LOAD_UPVAL":
             body = (
                 f"local {p_x}={ubox_v}[{p_b2}] "
-                f"if {p_x} then {p_setreg}({p_a2},{p_x}.v) else {p_setreg}({p_a2},nil) end "
+                f"if {p_x} then {S(p_a2, f'{p_x}.v')}else {S(p_a2, 'nil')}end "
             )
         elif op_name == "SET_UPVAL":
             body = (
                 f"local {p_x}={ubox_v}[{p_a2}] "
-                f"if {p_x} then {p_x}.v={p_getreg}({p_b2}) end "
+                f"if {p_x} then {p_x}.v={G(p_b2)} end "
             )
         elif op_name == "GET_TABLE":
             body = (
-                f"{p_setreg}({p_a2},{p_getreg}({p_b2})[{p_getreg}({p_c2})]) "
+                S(p_a2, f"{G(p_b2)}[{G(p_c2)}]")
                 if rng.randint(0, 1) == 0 else
-                f"local {p_t}={p_getreg}({p_b2}) local {p_x}={p_getreg}({p_c2}) {p_setreg}({p_a2},{p_t}[{p_x}]) "
+                f"local {p_t}={G(p_b2)} local {p_x}={G(p_c2)} {S(p_a2, f'{p_t}[{p_x}]')}"
             )
         elif op_name == "SET_TABLE":
             body = (
-                f"{p_getreg}({p_a2})[{p_getreg}({p_b2})]={p_getreg}({p_c2}) "
+                f"{G(p_a2)}[{G(p_b2)}]={G(p_c2)} "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_t}={p_getreg}({p_a2}) local {p_x}={p_getreg}({p_b2}) {p_t}[{p_x}]={p_getreg}({p_c2}) "
+                f"local {p_t}={G(p_a2)} local {p_x}={G(p_b2)} {p_t}[{p_x}]={G(p_c2)} "
             )
         elif op_name == "NEW_TABLE":
-            body = f"{p_setreg}({p_a2},{{}}) "
+            body = S(p_a2, "{}")
         elif op_name == "SET_LIST":
-            body = f"{p_getreg}({p_a2})[{consts_v}[{p_b2}+1]]={p_getreg}({p_c2}) "
+            body = f"{G(p_a2)}[{consts_v}[{p_b2}+1]]={G(p_c2)} "
         elif op_name == "SET_LIST_MULTI":
             body = (
                 f"local {p_jj}={p_b2} local {p_kk}={consts_v}[{p_c2}+1] "
-                f"local {p_t}={p_getreg}({p_a2}) "
-                f"while {p_jj}<{p_vtop} do {p_t}[{p_kk}]={p_getreg}({p_jj}) {p_kk}={p_kk}+1 {p_jj}={p_jj}+1 end "
+                f"local {p_t}={G(p_a2)} "
+                f"while {p_jj}<{p_vtop} do {p_t}[{p_kk}]={G(p_jj)} {p_kk}={p_kk}+1 {p_jj}={p_jj}+1 end "
             )
         elif op_name == "GET_FIELD":
             body = (
-                f"{p_setreg}({p_a2},{p_getreg}({p_b2})[{consts_v}[{p_c2}+1]]) "
+                S(p_a2, f"{G(p_b2)}[{consts_v}[{p_c2}+1]]")
                 if rng.randint(0, 1) == 0 else
-                f"local {p_t}={p_getreg}({p_b2}) {p_setreg}({p_a2},{p_t}[{consts_v}[{p_c2}+1]]) "
+                f"local {p_t}={G(p_b2)} {S(p_a2, f'{p_t}[{consts_v}[{p_c2}+1]]')}"
             )
         elif op_name == "SET_FIELD":
             body = (
-                f"{p_getreg}({p_a2})[{consts_v}[{p_b2}+1]]={p_getreg}({p_c2}) "
+                f"{G(p_a2)}[{consts_v}[{p_b2}+1]]={G(p_c2)} "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_t}={p_getreg}({p_a2}) {p_t}[{consts_v}[{p_b2}+1]]={p_getreg}({p_c2}) "
+                f"local {p_t}={G(p_a2)} {p_t}[{consts_v}[{p_b2}+1]]={G(p_c2)} "
             )
         elif op_name == "JUMP":
             body = f"{p_pc}={p_a2}+1 " if rng.randint(0, 1) == 0 else f"{p_pc}=1+{p_a2} "
         elif op_name == "JUMP_REG":
-            body = f"{p_pc}=({p_getreg}({p_a2}) or #{p_ins})+1 "
+            body = f"{p_pc}=({G(p_a2)} or {p_nins2})+1 "
         elif op_name in ("JUMP_FALSE", "JUMP_FALSE_NK"):
             body = (
-                f"if not {p_getreg}({p_a2}) then {p_pc}={p_b2}+1 end "
+                f"if not {G(p_a2)} then {p_pc}={p_b2}+1 end "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={p_getreg}({p_a2}) if not {p_x} then {p_pc}={p_b2}+1 end "
+                f"local {p_x}={G(p_a2)} if not {p_x} then {p_pc}={p_b2}+1 end "
             )
         elif op_name in ("JUMP_TRUE", "JUMP_TRUE_NK"):
             body = (
-                f"if {p_getreg}({p_a2}) then {p_pc}={p_b2}+1 end "
+                f"if {G(p_a2)} then {p_pc}={p_b2}+1 end "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={p_getreg}({p_a2}) if {p_x} then {p_pc}={p_b2}+1 end "
+                f"local {p_x}={G(p_a2)} if {p_x} then {p_pc}={p_b2}+1 end "
             )
         elif op_name == "CALL":
+            a2p1, a2p2, a2p3 = f"{p_a2}+1", f"{p_a2}+2", f"{p_a2}+3"
+            g1, g2, g3 = G(a2p1), G(a2p2), G(a2p3)
             body = (
-                f"local {p_fnv}={p_getreg}({p_a2}) local {p_nargs2}={p_b2} local {p_nret}={p_c2} "
+                f"local {p_fnv}={G(p_a2)} local {p_nargs2}={p_b2} local {p_nret}={p_c2} "
+                f"{p_exec_canary}=0 "
+                f"if type({p_fnv})=='function' or type({p_fnv})=='table' or type({p_fnv})=='userdata' then "
+                f"if {p_nret}==1 and {p_nargs2}==0 then {S(p_a2, f'{p_fnv}()')}"
+                f"elseif {p_nret}==1 and {p_nargs2}==1 then {S(p_a2, f'{p_fnv}({g1})')}"
+                f"elseif {p_nret}==1 and {p_nargs2}==2 then {S(p_a2, f'{p_fnv}({g1},{g2})')}"
+                f"elseif {p_nret}==1 and {p_nargs2}==3 then {S(p_a2, f'{p_fnv}({g1},{g2},{g3})')}"
+                f"elseif {p_nret}==0 and {p_nargs2}==0 then {p_fnv}() "
+                f"elseif {p_nret}==0 and {p_nargs2}==1 then {p_fnv}({g1}) "
+                f"elseif {p_nret}==0 and {p_nargs2}==2 then {p_fnv}({g1},{g2}) "
+                f"elseif {p_nret}==0 and {p_nargs2}==3 then {p_fnv}({g1},{g2},{g3}) "
+                f"else "
                 f"local {p_callargs}={{}} local {p_ncallargs}=0 "
                 f"if {p_nargs2}==255 then "
-                f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={p_getreg}({p_jj}) {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
+                f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={G(p_jj)} {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
                 f"{p_ncallargs}={p_kk}-1 "
-                f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}={p_nargs2} end "
-                f"if type({p_fnv})=='function' or type({p_fnv})=='table' or type({p_fnv})=='userdata' then "
-                f"if {idchk_v}({p_fnv}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
+                f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={G(f'{p_a2}+{p_jj}')} end {p_ncallargs}={p_nargs2} end "
                 f"local {p_res}={pack_v}({p_fnv}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
                 f"if {p_nret}==255 then "
-                f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
+                f"for {p_jj}=1,{p_res}.n do {S(f'{p_a2}+{p_jj}-1', f'{p_res}[{p_jj}]')}end "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
                 f"{p_vtop}={p_a2}+{p_res}.n "
-                f"elseif {p_nret}>0 then {p_setreg}({p_a2},{p_res}[1]) end "
+                f"elseif {p_nret}>0 then {S(p_a2, f'{p_res}[1]')}end "
+                f"end "
                 f"else error('attempt to call a '..type({p_fnv})..' value',0) end "
             )
         elif op_name == "CALL_METHOD":
+            a2p1, a2p2 = f"{p_a2}+1", f"{p_a2}+2"
+            g1, g2 = G(a2p1), G(a2p2)
             body = (
-                f"local {p_objv}={p_getreg}({p_a2}) local {p_mkey}={consts_v}[{p_b2}+1] "
+                f"local {p_objv}={G(p_a2)} local {p_mkey}={consts_v}[{p_b2}+1] "
                 f"local {p_rawc}={p_c2} local {p_multi}=false "
                 f"if {p_rawc}>=256 then {p_multi}=true {p_rawc}={p_rawc}-256 end "
                 f"local {p_nargs2}={p_rawc} "
                 f"local {p_mfn}={p_objv}[{p_mkey}] "
+                f"{p_exec_canary}=0 "
+                f"if type({p_mfn})=='function' then "
+                f"if not {p_multi} and {p_nargs2}==0 then {S(p_a2, f'{p_mfn}({p_objv})')}"
+                f"elseif not {p_multi} and {p_nargs2}==1 then {S(p_a2, f'{p_mfn}({p_objv},{g1})')}"
+                f"elseif not {p_multi} and {p_nargs2}==2 then {S(p_a2, f'{p_mfn}({p_objv},{g1},{g2})')}"
+                f"else "
                 f"local {p_callargs}={{{p_objv}}} local {p_ncallargs}=1 "
                 f"if {p_nargs2}==255 then "
-                f"local {p_jj}={p_a2}+1 local {p_kk}=2 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={p_getreg}({p_jj}) {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
+                f"local {p_jj}={p_a2}+1 local {p_kk}=2 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={G(p_jj)} {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
                 f"{p_ncallargs}={p_kk}-1 "
-                f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}+1]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}=1+{p_nargs2} end "
-                f"if type({p_mfn})=='function' then "
-                f"if {idchk_v}({p_mfn}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
+                f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}+1]={G(f'{p_a2}+{p_jj}')} end {p_ncallargs}=1+{p_nargs2} end "
                 f"local {p_res}={pack_v}({p_mfn}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
                 f"if {p_multi} then "
-                f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
+                f"for {p_jj}=1,{p_res}.n do {S(f'{p_a2}+{p_jj}-1', f'{p_res}[{p_jj}]')}end "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
                 f"{p_vtop}={p_a2}+{p_res}.n "
-                f"elseif {p_res}.n>=1 then {p_setreg}({p_a2},{p_res}[1]) else {p_setreg}({p_a2},nil) end "
+                f"elseif {p_res}.n>=1 then {S(p_a2, f'{p_res}[1]')}else {S(p_a2, 'nil')}end "
+                f"end "
                 f"else error('attempt to call a '..type({p_mfn})..' value',0) end "
             )
         elif op_name == "RETURN":
             body = (
                 f"local {p_rbb}={p_a2} local {p_nret}={p_b2} "
-                f"if {p_nret}==1 then local {p_res}={p_getreg}({p_rbb}) for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return {p_res} "
-                f"elseif {p_nret}==0 then for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return "
+                f"if {p_nret}==1 then return {G(p_rbb)} "
+                f"elseif {p_nret}==0 then return "
                 f"elseif {p_nret}==255 then "
                 f"local {p_res}={{}} local {p_jj}=0 "
-                f"while {p_rbb}+{p_jj}<{p_vtop} do {p_res}[{p_jj}+1]={p_getreg}({p_rbb}+{p_jj}) {p_jj}={p_jj}+1 end "
-                f"for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end "
+                f"while {p_rbb}+{p_jj}<{p_vtop} do {p_res}[{p_jj}+1]={G(f'{p_rbb}+{p_jj}')} {p_jj}={p_jj}+1 end "
                 f"return {unpack_v}({p_res}) "
-                f"else local {p_res}={{}} for {p_jj}=0,{p_nret}-1 do {p_res}[{p_jj}+1]={p_getreg}({p_rbb}+{p_jj}) end "
-                f"for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end "
+                f"else local {p_res}={{}} for {p_jj}=0,{p_nret}-1 do {p_res}[{p_jj}+1]={G(f'{p_rbb}+{p_jj}')} end "
                 f"return {unpack_v}({p_res}) end "
             )
         elif op_name == "RETURN_NONE":
-            body = f"for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return "
+            body = f"return "
         elif op_name == "VARARG":
             body = (
                 f"local {p_nret}={p_b2} "
-                f"if {p_nret}==255 then for {p_jj}=1,{p_van} do {p_setreg}({p_a2}+{p_jj}-1,{p_va}[{p_jj}]) end "
-                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_van} and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
+                f"if {p_nret}==255 then for {p_jj}=1,{p_van} do {S(f'{p_a2}+{p_jj}-1', f'{p_va}[{p_jj}]')}end "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_van} and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
                 f"{p_vtop}={p_a2}+{p_van} "
-                f"elseif {p_nret}==1 then {p_setreg}({p_a2},{p_va}[1]) end "
+                f"elseif {p_nret}==1 then {S(p_a2, f'{p_va}[1]')}end "
             )
         elif op_name == "CLOSURE":
-            body = (
-                f"local {p_cp}={protos_v}[{p_b2}+1] "
-                f"local {p_childubox}={{}} "
-                f"for {p_ii}=1,#{p_cp}.{f_up} do "
-                f"local {p_ud}={p_cp}.{f_up}[{p_ii}] "
-                f"if {p_ud}.kind==0 then {p_childubox}[{p_ii}-1]={p_boxreg}({p_ud}.idx) "
-                f"else {p_childubox}[{p_ii}-1]={ubox_v}[{p_ud}.idx] end "
-                f"end "
-                f"{p_setreg}({p_a2},function(...) return {exec_v}({p_cp},{p_childubox},...) end) "
-            )
+            if use_fast:
+                body = (
+                    f"local {p_cp}={protos_v}[{p_b2}+1] "
+                    f"local {p_childubox}={{}} "
+                    f"for {p_ii}=1,#{p_cp}.{f_up} do "
+                    f"local {p_ud}={p_cp}.{f_up}[{p_ii}] "
+                    f"if {p_ud}.kind==0 then "
+                    f"if not {p_rb} then {p_rb}={{}} end local {p_x}={p_rb}[{p_ud}.idx] "
+                    f"if {p_x}==nil then {p_x}={{v={p_vr}[{p_ud}.idx]}} {p_rb}[{p_ud}.idx]={p_x} end "
+                    f"{p_childubox}[{p_ii}-1]={p_x} "
+                    f"else {p_childubox}[{p_ii}-1]={ubox_v}[{p_ud}.idx] end "
+                    f"end "
+                    f"{S(p_a2, f'function(...) return {exec_v}({p_cp},{p_childubox},...) end')}"
+                )
+            else:
+                body = (
+                    f"local {p_cp}={protos_v}[{p_b2}+1] "
+                    f"local {p_childubox}={{}} "
+                    f"for {p_ii}=1,#{p_cp}.{f_up} do "
+                    f"local {p_ud}={p_cp}.{f_up}[{p_ii}] "
+                    f"if {p_ud}.kind==0 then {p_childubox}[{p_ii}-1]={p_boxreg}({p_ud}.idx) "
+                    f"else {p_childubox}[{p_ii}-1]={ubox_v}[{p_ud}.idx] end "
+                    f"end "
+                    f"{S(p_a2, f'function(...) return {exec_v}({p_cp},{p_childubox},...) end')}"
+                )
         elif op_name == "FOR_PREP":
             body = (
-                f"local {p_iv}={p_getreg}({p_a2}) local {p_lim}={p_getreg}({p_a2}+1) local {p_st}={p_getreg}({p_a2}+2) "
+                f"local {p_iv}={G(p_a2)} local {p_lim}={G(f'{p_a2}+1')} local {p_st}={G(f'{p_a2}+2')} "
                 f"if not(({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim})) then {p_pc}={p_b2}+1 "
-                f"else {p_setreg}({p_a2}+3,{p_iv}) end "
+                f"else {S(f'{p_a2}+3', p_iv)}end "
             )
         elif op_name == "FOR_LOOP":
             body = (
-                f"local {p_iv}={p_getreg}({p_a2}+3)+{p_getreg}({p_a2}+2) "
-                f"local {p_lim}={p_getreg}({p_a2}+1) local {p_st}={p_getreg}({p_a2}+2) "
-                f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {p_setreg}({p_a2}+3,{p_iv}) {p_pc}={p_b2}+1 end "
+                f"local {p_iv}={G(f'{p_a2}+3')}+{G(f'{p_a2}+2')} "
+                f"local {p_lim}={G(f'{p_a2}+1')} local {p_st}={G(f'{p_a2}+2')} "
+                f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {S(f'{p_a2}+3', p_iv)}{p_pc}={p_b2}+1 end "
             )
         elif op_name == "TFOR_CALL":
             body = (
-                f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
-        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) elseif type({p_itf})=='table' then {p_itf},{p_stt},{p_ctl}=next,{p_itf},nil end {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end "
-                f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
-                f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
+                f"local {p_itf}={G(p_a2)} local {p_stt}={G(f'{p_a2}+1')} local {p_ctl}={G(f'{p_a2}+2')} "
+                f"{p_exec_canary}=0 "
+                f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) elseif type({p_itf})=='table' then {p_itf},{p_stt},{p_ctl}=next,{p_itf},nil end {S(p_a2, p_itf)}{S(f'{p_a2}+1', p_stt)}{S(f'{p_a2}+2', p_ctl)}end "
+                f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {S(f'{p_a2}+3', p_r1)}{S(f'{p_a2}+2', p_r1)}"
+                f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {S(f'{p_a2}+4', p_r2)}{S(f'{p_a2}+3', p_r1)}{S(f'{p_a2}+2', p_r1)}"
                 f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
-                f"for {p_jj}=1,{p_c2} do {p_setreg}({p_a2}+2+{p_jj},{p_res}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+2,{p_res}[1]) end "
+                f"for {p_jj}=1,{p_c2} do {S(f'{p_a2}+2+{p_jj}', f'{p_res}[{p_jj}]')}end "
+                f"{S(f'{p_a2}+2', f'{p_res}[1]')}end "
             )
         elif op_name == "TFOR_LOOP":
-            body = f"if {p_getreg}({p_a2})==nil then {p_pc}={p_b2}+1 end "
+            body = f"if {G(p_a2)}==nil then {p_pc}={p_b2}+1 end "
         elif op_name == "CLOSE_UPVAL":
-            body = f"local {p_x}={p_rb}[{p_a2}] if {p_x}~=nil then {p_vr}[{p_a2}]={p_x}.v {p_rb}[{p_a2}]=nil end "
+            if use_fast:
+                body = f"if {p_rb} then local {p_x}={p_rb}[{p_a2}] if {p_x}~=nil then {p_vr}[{p_a2}]={p_x}.v {p_rb}[{p_a2}]=nil end end "
+            else:
+                body = f"local {p_x}={p_rb}[{p_a2}] if {p_x}~=nil then {p_vr}[{p_a2}]={p_x}.v {p_rb}[{p_a2}]=nil end "
         else:
             body = f"{trap_fn_v}() "
-        if op_name not in ("RETURN", "RETURN_NONE") and rng.random() < 0.35:
+        if not fast_vm and op_name not in ("RETURN", "RETURN_NONE") and rng.random() < 0.35:
             body = f"if {p_pc}>=1 then {body}end "
         return body
 
     def build_decoy_handler():
         kind = rng.randint(0, 4)
         if kind == 0:
-            return f"local {p_x}={p_getreg}({p_b2}) {p_setreg}({p_a2},{p_x}) "
+            return f"local {p_x}={G(p_b2)} {S(p_a2, p_x)}"
         elif kind == 1:
-            return f"local {p_x}={consts_v}[{p_b2}+1] {p_setreg}({p_a2},{p_x}) "
+            return f"local {p_x}={consts_v}[{p_b2}+1] {S(p_a2, p_x)}"
         elif kind == 2:
-            return f"if not {p_getreg}({p_a2}) then {p_pc}={p_b2}+1 end "
+            return f"if not {G(p_a2)} then {p_pc}={p_b2}+1 end "
         elif kind == 3:
-            return f"{p_setreg}({p_a2},({p_getreg}({p_b2}) or 0)+({p_getreg}({p_c2}) or 0)) "
-        return f"local {p_t}={p_getreg}({p_b2}) if type({p_t})=='table' then {p_setreg}({p_a2},{p_t}[{p_c2}]) end "
+            return S(p_a2, f"({G(p_b2)} or 0)+({G(p_c2)} or 0)")
+        return f"local {p_t}={G(p_b2)} if type({p_t})=='table' then {S(p_a2, f'{p_t}[{p_c2}]')}end "
 
     trap_fn_v = gen_name_fn()
     dispatch_items = []
@@ -3423,26 +3545,16 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         n = len(items)
         if n == 0:
             return f"{trap_fn_v}() "
-        if n <= 12:
+        if n <= 3:
             parts = []
             for idx_item, (o_val, b_code) in enumerate(items):
                 kw = "if" if idx_item == 0 else "elseif"
                 parts.append(f"{kw} {p_op2}=={o_val} then {b_code}")
             parts.append(f"else {trap_fn_v}() end ")
             return "".join(parts)
-        chunk_size = max(8, (n + 7) // 8)
-        chunks = [items[i:i + chunk_size] for i in range(0, n, chunk_size)]
-        parts = []
-        for idx_c, ch in enumerate(chunks):
-            if idx_c == 0:
-                pivot = chunks[1][0][0]
-                parts.append(f"if {p_op2}<{pivot} then {build_bst(ch)}")
-            elif idx_c < len(chunks) - 1:
-                pivot = chunks[idx_c + 1][0][0]
-                parts.append(f"elseif {p_op2}<{pivot} then {build_bst(ch)}")
-            else:
-                parts.append(f"else {build_bst(ch)}end ")
-        return "".join(parts)
+        mid = n // 2
+        pivot = items[mid][0]
+        return f"if {p_op2}<{pivot} then {build_bst(items[:mid])}else {build_bst(items[mid:])}end "
 
     dispatch_tree = build_bst(dispatch_items)
 
@@ -3647,7 +3759,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"for {i_v}={p_proto}.{f_pr}+1,{nargs_v} do {p_va}[{i_v}-{p_proto}.{f_pr}]={args_v}[{i_v}] end "
         f"{p_van}={nargs_v}-{p_proto}.{f_pr} if {p_van}<0 then {p_van}=0 end "
         f"end "
-        f"for {i_v}=1,{p_proto}.{f_pr} do {p_vr}[{i_v}-1]={args_v}[{i_v}] end "
+        f"for {i_v}=1,{p_proto}.{f_pr} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
         f"local {consts_v}={p_proto}.{f_ct} "
         f"local {p_ins}={p_proto}.{f_in} "
         f"local {protos_v}={p_proto}.{f_pt} "
@@ -3823,7 +3935,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"return {fn_v}(...) "
     )
     return lua
-def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, detect_var=None, key_expr=None, target="luau"):
+def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, detect_var=None, key_expr=None, target="luau", fast_vm=True):
     N = gen_name_fn
     prims = _get_vm_dialect_prims(target, N)
     prologue = prims["prologue"]
@@ -3871,6 +3983,21 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
     p_smv = N()
     p_zz = N(); p_zsh = N(); p_zb = N()
     c_raw_v = N()
+    use_fast = fast_vm and target in ("luau", "roblox")
+    p_hasrb = N(); p_sv = N()
+    p_iop = N(); p_ia = N(); p_ib = N(); p_ic = N(); p_nins2 = N()
+    p_a_tmp = N(); p_b_tmp = N(); p_c_tmp = N(); p_np = N()
+    p_exec_canary = N()
+
+    def G(r):
+        if use_fast:
+            return f"(if {p_rb} and {p_rb}[{r}]~=nil then {p_rb}[{r}].v else {p_vr}[{r}])"
+        return f"{p_getreg}({r})"
+
+    def S(r, val):
+        if use_fast:
+            return f"local {p_sv}={val} if {p_rb} and {p_rb}[{r}]~=nil then {p_rb}[{r}].v={p_sv} else {p_vr}[{r}]={p_sv} end "
+        return f"{p_setreg}({r},{val}) "
     p_strref = N(); p_strpool = N(); p_poolseed = N(); p_poollen = N(); p_poolraw = N()
     p_poolcount = N(); p_poolidx = N(); p_poolslen = N(); p_poolstr = N(); p_poolst = N(); p_poolpv = N()
     p_bodystart = N(); p_pst = N(); p_ppv = N(); p_ns = N(); p_mk = N()
@@ -3989,212 +4116,248 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
             body = make_op_body(op_name)
         elif op_name == "LOAD_CONST":
             body = (
-                f"{p_setreg}({p_a2},{consts_v}[{p_b2}+1]) "
+                S(p_a2, f"{consts_v}[{p_b2}+1]")
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={consts_v}[{p_b2}+1] {p_setreg}({p_a2},{p_x}) "
+                f"local {p_x}={consts_v}[{p_b2}+1] {S(p_a2, p_x)}"
             )
         elif op_name in ("LOAD_VAR", "MOVE"):
             body = (
-                f"{p_setreg}({p_a2},{p_getreg}({p_b2})) "
+                S(p_a2, G(p_b2))
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={p_getreg}({p_b2}) {p_setreg}({p_a2},{p_x}) "
+                f"local {p_x}={G(p_b2)} {S(p_a2, p_x)}"
             )
         elif op_name == "SET_VAR":
             body = (
-                f"{p_setreg}({p_b2},{p_getreg}({p_a2})) "
+                S(p_b2, G(p_a2))
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={p_getreg}({p_a2}) {p_setreg}({p_b2},{p_x}) "
+                f"local {p_x}={G(p_a2)} {S(p_b2, p_x)}"
             )
         elif op_name == "LOAD_GLOBAL":
             body = (
-                f"{p_setreg}({p_a2},{env_v}[{consts_v}[{p_b2}+1]]) "
+                S(p_a2, f"{env_v}[{consts_v}[{p_b2}+1]]")
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={consts_v}[{p_b2}+1] {p_setreg}({p_a2},{env_v}[{p_x}]) "
+                f"local {p_x}={consts_v}[{p_b2}+1] {S(p_a2, f'{env_v}[{p_x}]')}"
             )
         elif op_name == "SET_GLOBAL":
             body = (
-                f"{env_v}[{consts_v}[{p_a2}+1]]={p_getreg}({p_b2}) "
+                f"{env_v}[{consts_v}[{p_a2}+1]]={G(p_b2)} "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={consts_v}[{p_a2}+1] {env_v}[{p_x}]={p_getreg}({p_b2}) "
+                f"local {p_x}={consts_v}[{p_a2}+1] {env_v}[{p_x}]={G(p_b2)} "
             )
         elif op_name == "LOAD_UPVAL":
             body = (
                 f"local {p_x}={ubox_v}[{p_b2}] "
-                f"if {p_x} then {p_setreg}({p_a2},{p_x}.v) else {p_setreg}({p_a2},nil) end "
+                f"if {p_x} then {S(p_a2, f'{p_x}.v')}else {S(p_a2, 'nil')}end "
             )
         elif op_name == "SET_UPVAL":
             body = (
                 f"local {p_x}={ubox_v}[{p_a2}] "
-                f"if {p_x} then {p_x}.v={p_getreg}({p_b2}) end "
+                f"if {p_x} then {p_x}.v={G(p_b2)} end "
             )
         elif op_name == "GET_TABLE":
             body = (
-                f"{p_setreg}({p_a2},{p_getreg}({p_b2})[{p_getreg}({p_c2})]) "
+                S(p_a2, f"{G(p_b2)}[{G(p_c2)}]")
                 if rng.randint(0, 1) == 0 else
-                f"local {p_t}={p_getreg}({p_b2}) local {p_x}={p_getreg}({p_c2}) {p_setreg}({p_a2},{p_t}[{p_x}]) "
+                f"local {p_t}={G(p_b2)} local {p_x}={G(p_c2)} {S(p_a2, f'{p_t}[{p_x}]')}"
             )
         elif op_name == "SET_TABLE":
             body = (
-                f"{p_getreg}({p_a2})[{p_getreg}({p_b2})]={p_getreg}({p_c2}) "
+                f"{G(p_a2)}[{G(p_b2)}]={G(p_c2)} "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_t}={p_getreg}({p_a2}) local {p_x}={p_getreg}({p_b2}) {p_t}[{p_x}]={p_getreg}({p_c2}) "
+                f"local {p_t}={G(p_a2)} local {p_x}={G(p_b2)} {p_t}[{p_x}]={G(p_c2)} "
             )
         elif op_name == "NEW_TABLE":
-            body = f"{p_setreg}({p_a2},{{}}) "
+            body = S(p_a2, "{}")
         elif op_name == "SET_LIST":
-            body = f"{p_getreg}({p_a2})[{consts_v}[{p_b2}+1]]={p_getreg}({p_c2}) "
+            body = f"{G(p_a2)}[{consts_v}[{p_b2}+1]]={G(p_c2)} "
         elif op_name == "SET_LIST_MULTI":
             body = (
                 f"local {p_jj}={p_b2} local {p_kk}={consts_v}[{p_c2}+1] "
-                f"local {p_t}={p_getreg}({p_a2}) "
-                f"while {p_jj}<{p_vtop} do {p_t}[{p_kk}]={p_getreg}({p_jj}) {p_kk}={p_kk}+1 {p_jj}={p_jj}+1 end "
+                f"local {p_t}={G(p_a2)} "
+                f"while {p_jj}<{p_vtop} do {p_t}[{p_kk}]={G(p_jj)} {p_kk}={p_kk}+1 {p_jj}={p_jj}+1 end "
             )
         elif op_name == "GET_FIELD":
             body = (
-                f"{p_setreg}({p_a2},{p_getreg}({p_b2})[{consts_v}[{p_c2}+1]]) "
+                S(p_a2, f"{G(p_b2)}[{consts_v}[{p_c2}+1]]")
                 if rng.randint(0, 1) == 0 else
-                f"local {p_t}={p_getreg}({p_b2}) {p_setreg}({p_a2},{p_t}[{consts_v}[{p_c2}+1]]) "
+                f"local {p_t}={G(p_b2)} {S(p_a2, f'{p_t}[{consts_v}[{p_c2}+1]]')}"
             )
         elif op_name == "SET_FIELD":
             body = (
-                f"{p_getreg}({p_a2})[{consts_v}[{p_b2}+1]]={p_getreg}({p_c2}) "
+                f"{G(p_a2)}[{consts_v}[{p_b2}+1]]={G(p_c2)} "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_t}={p_getreg}({p_a2}) {p_t}[{consts_v}[{p_b2}+1]]={p_getreg}({p_c2}) "
+                f"local {p_t}={G(p_a2)} {p_t}[{consts_v}[{p_b2}+1]]={G(p_c2)} "
             )
         elif op_name == "JUMP":
             body = f"{p_pc}={p_a2}+1 " if rng.randint(0, 1) == 0 else f"{p_pc}=1+{p_a2} "
         elif op_name == "JUMP_REG":
-            body = f"{p_pc}=({p_getreg}({p_a2}) or #{p_ins})+1 "
+            body = f"{p_pc}=({G(p_a2)} or {p_nins2})+1 "
         elif op_name in ("JUMP_FALSE", "JUMP_FALSE_NK"):
             body = (
-                f"if not {p_getreg}({p_a2}) then {p_pc}={p_b2}+1 end "
+                f"if not {G(p_a2)} then {p_pc}={p_b2}+1 end "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={p_getreg}({p_a2}) if not {p_x} then {p_pc}={p_b2}+1 end "
+                f"local {p_x}={G(p_a2)} if not {p_x} then {p_pc}={p_b2}+1 end "
             )
         elif op_name in ("JUMP_TRUE", "JUMP_TRUE_NK"):
             body = (
-                f"if {p_getreg}({p_a2}) then {p_pc}={p_b2}+1 end "
+                f"if {G(p_a2)} then {p_pc}={p_b2}+1 end "
                 if rng.randint(0, 1) == 0 else
-                f"local {p_x}={p_getreg}({p_a2}) if {p_x} then {p_pc}={p_b2}+1 end "
+                f"local {p_x}={G(p_a2)} if {p_x} then {p_pc}={p_b2}+1 end "
             )
         elif op_name == "CALL":
+            a2p1, a2p2, a2p3 = f"{p_a2}+1", f"{p_a2}+2", f"{p_a2}+3"
+            g1, g2, g3 = G(a2p1), G(a2p2), G(a2p3)
             body = (
-                f"local {p_fnv}={p_getreg}({p_a2}) local {p_nargs2}={p_b2} local {p_nret}={p_c2} "
+                f"local {p_fnv}={G(p_a2)} local {p_nargs2}={p_b2} local {p_nret}={p_c2} "
+                f"{p_exec_canary}=0 "
+                f"if type({p_fnv})=='function' or type({p_fnv})=='table' or type({p_fnv})=='userdata' then "
+                f"if {p_nret}==1 and {p_nargs2}==0 then {S(p_a2, f'{p_fnv}()')}"
+                f"elseif {p_nret}==1 and {p_nargs2}==1 then {S(p_a2, f'{p_fnv}({g1})')}"
+                f"elseif {p_nret}==1 and {p_nargs2}==2 then {S(p_a2, f'{p_fnv}({g1},{g2})')}"
+                f"elseif {p_nret}==1 and {p_nargs2}==3 then {S(p_a2, f'{p_fnv}({g1},{g2},{g3})')}"
+                f"elseif {p_nret}==0 and {p_nargs2}==0 then {p_fnv}() "
+                f"elseif {p_nret}==0 and {p_nargs2}==1 then {p_fnv}({g1}) "
+                f"elseif {p_nret}==0 and {p_nargs2}==2 then {p_fnv}({g1},{g2}) "
+                f"elseif {p_nret}==0 and {p_nargs2}==3 then {p_fnv}({g1},{g2},{g3}) "
+                f"else "
                 f"local {p_callargs}={{}} local {p_ncallargs}=0 "
                 f"if {p_nargs2}==255 then "
-                f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={p_getreg}({p_jj}) {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
+                f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={G(p_jj)} {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
                 f"{p_ncallargs}={p_kk}-1 "
-                f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}={p_nargs2} end "
-                f"if type({p_fnv})=='function' or type({p_fnv})=='table' or type({p_fnv})=='userdata' then "
-                f"if {idchk_v}({p_fnv}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
+                f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={G(f'{p_a2}+{p_jj}')} end {p_ncallargs}={p_nargs2} end "
                 f"local {p_res}={pack_v}({p_fnv}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
                 f"if {p_nret}==255 then "
-                f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
+                f"for {p_jj}=1,{p_res}.n do {S(f'{p_a2}+{p_jj}-1', f'{p_res}[{p_jj}]')}end "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
                 f"{p_vtop}={p_a2}+{p_res}.n "
-                f"elseif {p_nret}>0 then {p_setreg}({p_a2},{p_res}[1]) end "
+                f"elseif {p_nret}>0 then {S(p_a2, f'{p_res}[1]')}end "
+                f"end "
                 f"else error('attempt to call a '..type({p_fnv})..' value',0) end "
             )
         elif op_name == "CALL_METHOD":
+            a2p1, a2p2 = f"{p_a2}+1", f"{p_a2}+2"
+            g1, g2 = G(a2p1), G(a2p2)
             body = (
-                f"local {p_objv}={p_getreg}({p_a2}) local {p_mkey}={consts_v}[{p_b2}+1] "
+                f"local {p_objv}={G(p_a2)} local {p_mkey}={consts_v}[{p_b2}+1] "
                 f"local {p_rawc}={p_c2} local {p_multi}=false "
                 f"if {p_rawc}>=256 then {p_multi}=true {p_rawc}={p_rawc}-256 end "
                 f"local {p_nargs2}={p_rawc} "
                 f"local {p_mfn}={p_objv}[{p_mkey}] "
+                f"{p_exec_canary}=0 "
+                f"if type({p_mfn})=='function' then "
+                f"if not {p_multi} and {p_nargs2}==0 then {S(p_a2, f'{p_mfn}({p_objv})')}"
+                f"elseif not {p_multi} and {p_nargs2}==1 then {S(p_a2, f'{p_mfn}({p_objv},{g1})')}"
+                f"elseif not {p_multi} and {p_nargs2}==2 then {S(p_a2, f'{p_mfn}({p_objv},{g1},{g2})')}"
+                f"else "
                 f"local {p_callargs}={{{p_objv}}} local {p_ncallargs}=1 "
                 f"if {p_nargs2}==255 then "
-                f"local {p_jj}={p_a2}+1 local {p_kk}=2 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={p_getreg}({p_jj}) {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
+                f"local {p_jj}={p_a2}+1 local {p_kk}=2 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={G(p_jj)} {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
                 f"{p_ncallargs}={p_kk}-1 "
-                f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}+1]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}=1+{p_nargs2} end "
-                f"if type({p_mfn})=='function' then "
-                f"if {idchk_v}({p_mfn}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
+                f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}+1]={G(f'{p_a2}+{p_jj}')} end {p_ncallargs}=1+{p_nargs2} end "
                 f"local {p_res}={pack_v}({p_mfn}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
                 f"if {p_multi} then "
-                f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
+                f"for {p_jj}=1,{p_res}.n do {S(f'{p_a2}+{p_jj}-1', f'{p_res}[{p_jj}]')}end "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
                 f"{p_vtop}={p_a2}+{p_res}.n "
-                f"elseif {p_res}.n>=1 then {p_setreg}({p_a2},{p_res}[1]) else {p_setreg}({p_a2},nil) end "
+                f"elseif {p_res}.n>=1 then {S(p_a2, f'{p_res}[1]')}else {S(p_a2, 'nil')}end "
+                f"end "
                 f"else error('attempt to call a '..type({p_mfn})..' value',0) end "
             )
         elif op_name == "RETURN":
             body = (
                 f"local {p_rbb}={p_a2} local {p_nret}={p_b2} "
-                f"if {p_nret}==1 then local {p_res}={p_getreg}({p_rbb}) for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return {p_res} "
-                f"elseif {p_nret}==0 then for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return "
+                f"if {p_nret}==1 then return {G(p_rbb)} "
+                f"elseif {p_nret}==0 then return "
                 f"elseif {p_nret}==255 then "
                 f"local {p_res}={{}} local {p_jj}=0 "
-                f"while {p_rbb}+{p_jj}<{p_vtop} do {p_res}[{p_jj}+1]={p_getreg}({p_rbb}+{p_jj}) {p_jj}={p_jj}+1 end "
-                f"for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end "
+                f"while {p_rbb}+{p_jj}<{p_vtop} do {p_res}[{p_jj}+1]={G(f'{p_rbb}+{p_jj}')} {p_jj}={p_jj}+1 end "
                 f"return {unpack_v}({p_res}) "
-                f"else local {p_res}={{}} for {p_jj}=0,{p_nret}-1 do {p_res}[{p_jj}+1]={p_getreg}({p_rbb}+{p_jj}) end "
-                f"for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end "
+                f"else local {p_res}={{}} for {p_jj}=0,{p_nret}-1 do {p_res}[{p_jj}+1]={G(f'{p_rbb}+{p_jj}')} end "
                 f"return {unpack_v}({p_res}) end "
             )
         elif op_name == "RETURN_NONE":
-            body = f"for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return "
+            body = f"return "
         elif op_name == "VARARG":
             body = (
                 f"local {p_nret}={p_b2} "
-                f"if {p_nret}==255 then for {p_jj}=1,{p_van} do {p_setreg}({p_a2}+{p_jj}-1,{p_va}[{p_jj}]) end "
-                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_van} and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
+                f"if {p_nret}==255 then for {p_jj}=1,{p_van} do {S(f'{p_a2}+{p_jj}-1', f'{p_va}[{p_jj}]')}end "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_van} and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
                 f"{p_vtop}={p_a2}+{p_van} "
-                f"elseif {p_nret}==1 then {p_setreg}({p_a2},{p_va}[1]) end "
+                f"elseif {p_nret}==1 then {S(p_a2, f'{p_va}[1]')}end "
             )
         elif op_name == "CLOSURE":
-            body = (
-                f"local {p_cp}={protos_v}[{p_b2}+1] "
-                f"local {p_childubox}={{}} "
-                f"for {p_ii}=1,#{p_cp}.{f_up} do "
-                f"local {p_ud}={p_cp}.{f_up}[{p_ii}] "
-                f"if {p_ud}.kind==0 then {p_childubox}[{p_ii}-1]={p_boxreg}({p_ud}.idx) "
-                f"else {p_childubox}[{p_ii}-1]={ubox_v}[{p_ud}.idx] end "
-                f"end "
-                f"{p_setreg}({p_a2},function(...) return {exec_v}({p_cp},{p_childubox},...) end) "
-            )
+            if use_fast:
+                body = (
+                    f"local {p_cp}={protos_v}[{p_b2}+1] "
+                    f"local {p_childubox}={{}} "
+                    f"for {p_ii}=1,#{p_cp}.{f_up} do "
+                    f"local {p_ud}={p_cp}.{f_up}[{p_ii}] "
+                    f"if {p_ud}.kind==0 then "
+                    f"if not {p_rb} then {p_rb}={{}} end local {p_x}={p_rb}[{p_ud}.idx] "
+                    f"if {p_x}==nil then {p_x}={{v={p_vr}[{p_ud}.idx]}} {p_rb}[{p_ud}.idx]={p_x} end "
+                    f"{p_childubox}[{p_ii}-1]={p_x} "
+                    f"else {p_childubox}[{p_ii}-1]={ubox_v}[{p_ud}.idx] end "
+                    f"end "
+                    f"{S(p_a2, f'function(...) return {exec_v}({p_cp},{p_childubox},...) end')}"
+                )
+            else:
+                body = (
+                    f"local {p_cp}={protos_v}[{p_b2}+1] "
+                    f"local {p_childubox}={{}} "
+                    f"for {p_ii}=1,#{p_cp}.{f_up} do "
+                    f"local {p_ud}={p_cp}.{f_up}[{p_ii}] "
+                    f"if {p_ud}.kind==0 then {p_childubox}[{p_ii}-1]={p_boxreg}({p_ud}.idx) "
+                    f"else {p_childubox}[{p_ii}-1]={ubox_v}[{p_ud}.idx] end "
+                    f"end "
+                    f"{S(p_a2, f'function(...) return {exec_v}({p_cp},{p_childubox},...) end')}"
+                )
         elif op_name == "FOR_PREP":
             body = (
-                f"local {p_iv}={p_getreg}({p_a2}) local {p_lim}={p_getreg}({p_a2}+1) local {p_st}={p_getreg}({p_a2}+2) "
+                f"local {p_iv}={G(p_a2)} local {p_lim}={G(f'{p_a2}+1')} local {p_st}={G(f'{p_a2}+2')} "
                 f"if not(({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim})) then {p_pc}={p_b2}+1 "
-                f"else {p_setreg}({p_a2}+3,{p_iv}) end "
+                f"else {S(f'{p_a2}+3', p_iv)}end "
             )
         elif op_name == "FOR_LOOP":
             body = (
-                f"local {p_iv}={p_getreg}({p_a2}+3)+{p_getreg}({p_a2}+2) "
-                f"local {p_lim}={p_getreg}({p_a2}+1) local {p_st}={p_getreg}({p_a2}+2) "
-                f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {p_setreg}({p_a2}+3,{p_iv}) {p_pc}={p_b2}+1 end "
+                f"local {p_iv}={G(f'{p_a2}+3')}+{G(f'{p_a2}+2')} "
+                f"local {p_lim}={G(f'{p_a2}+1')} local {p_st}={G(f'{p_a2}+2')} "
+                f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {S(f'{p_a2}+3', p_iv)}{p_pc}={p_b2}+1 end "
             )
         elif op_name == "TFOR_CALL":
             body = (
-                f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
-        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) elseif type({p_itf})=='table' then {p_itf},{p_stt},{p_ctl}=next,{p_itf},nil end {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end "
-                f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
-                f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
+                f"local {p_itf}={G(p_a2)} local {p_stt}={G(f'{p_a2}+1')} local {p_ctl}={G(f'{p_a2}+2')} "
+                f"{p_exec_canary}=0 "
+                f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) elseif type({p_itf})=='table' then {p_itf},{p_stt},{p_ctl}=next,{p_itf},nil end {S(p_a2, p_itf)}{S(f'{p_a2}+1', p_stt)}{S(f'{p_a2}+2', p_ctl)}end "
+                f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {S(f'{p_a2}+3', p_r1)}{S(f'{p_a2}+2', p_r1)}"
+                f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {S(f'{p_a2}+4', p_r2)}{S(f'{p_a2}+3', p_r1)}{S(f'{p_a2}+2', p_r1)}"
                 f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
-                f"for {p_jj}=1,{p_c2} do {p_setreg}({p_a2}+2+{p_jj},{p_res}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+2,{p_res}[1]) end "
+                f"for {p_jj}=1,{p_c2} do {S(f'{p_a2}+2+{p_jj}', f'{p_res}[{p_jj}]')}end "
+                f"{S(f'{p_a2}+2', f'{p_res}[1]')}end "
             )
         elif op_name == "TFOR_LOOP":
-            body = f"if {p_getreg}({p_a2})==nil then {p_pc}={p_b2}+1 end "
+            body = f"if {G(p_a2)}==nil then {p_pc}={p_b2}+1 end "
         elif op_name == "CLOSE_UPVAL":
-            body = f"local {p_x}={p_rb}[{p_a2}] if {p_x}~=nil then {p_vr}[{p_a2}]={p_x}.v {p_rb}[{p_a2}]=nil end "
+            if use_fast:
+                body = f"if {p_rb} then local {p_x}={p_rb}[{p_a2}] if {p_x}~=nil then {p_vr}[{p_a2}]={p_x}.v {p_rb}[{p_a2}]=nil end end "
+            else:
+                body = f"local {p_x}={p_rb}[{p_a2}] if {p_x}~=nil then {p_vr}[{p_a2}]={p_x}.v {p_rb}[{p_a2}]=nil end "
         else:
             body = f"{trap_fn_v}() "
-        if op_name not in ("RETURN", "RETURN_NONE") and rng.random() < 0.35:
+        if not fast_vm and op_name not in ("RETURN", "RETURN_NONE") and rng.random() < 0.35:
             body = f"if {p_pc}>=1 then {body}end "
         return body
 
     def build_decoy_handler():
         kind = rng.randint(0, 4)
         if kind == 0:
-            return f"local {p_x}={p_getreg}({p_b2}) {p_setreg}({p_a2},{p_x}) "
+            return f"local {p_x}={G(p_b2)} {S(p_a2, p_x)}"
         elif kind == 1:
-            return f"local {p_x}={consts_v}[{p_b2}+1] {p_setreg}({p_a2},{p_x}) "
+            return f"local {p_x}={consts_v}[{p_b2}+1] {S(p_a2, p_x)}"
         elif kind == 2:
-            return f"if not {p_getreg}({p_a2}) then {p_pc}={p_b2}+1 end "
+            return f"if not {G(p_a2)} then {p_pc}={p_b2}+1 end "
         elif kind == 3:
-            return f"{p_setreg}({p_a2},({p_getreg}({p_b2}) or 0)+({p_getreg}({p_c2}) or 0)) "
-        return f"local {p_t}={p_getreg}({p_b2}) if type({p_t})=='table' then {p_setreg}({p_a2},{p_t}[{p_c2}]) end "
+            return S(p_a2, f"({G(p_b2)} or 0)+({G(p_c2)} or 0)")
+        return f"local {p_t}={G(p_b2)} if type({p_t})=='table' then {S(p_a2, f'{p_t}[{p_c2}]')}end "
 
     trap_fn_v = gen_name_fn()
     dispatch_items = []
@@ -4210,26 +4373,16 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         n = len(items)
         if n == 0:
             return f"{trap_fn_v}() "
-        if n <= 12:
+        if n <= 3:
             parts = []
             for idx_item, (o_val, b_code) in enumerate(items):
                 kw = "if" if idx_item == 0 else "elseif"
                 parts.append(f"{kw} {p_op2}=={o_val} then {b_code}")
             parts.append(f"else {trap_fn_v}() end ")
             return "".join(parts)
-        chunk_size = max(8, (n + 7) // 8)
-        chunks = [items[i:i + chunk_size] for i in range(0, n, chunk_size)]
-        parts = []
-        for idx_c, ch in enumerate(chunks):
-            if idx_c == 0:
-                pivot = chunks[1][0][0]
-                parts.append(f"if {p_op2}<{pivot} then {build_bst(ch)}")
-            elif idx_c < len(chunks) - 1:
-                pivot = chunks[idx_c + 1][0][0]
-                parts.append(f"elseif {p_op2}<{pivot} then {build_bst(ch)}")
-            else:
-                parts.append(f"else {build_bst(ch)}end ")
-        return "".join(parts)
+        mid = n // 2
+        pivot = items[mid][0]
+        return f"if {p_op2}<{pivot} then {build_bst(items[:mid])}else {build_bst(items[mid:])}end "
 
     dispatch_tree = build_bst(dispatch_items)
 
@@ -4305,7 +4458,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"local {p_a},{p_b},{p_cc}=nil,nil,nil "
         f"local {p_o}={p_op} "
         f"{ldi_cases()} "
-        f"return {{{p_op},{p_a},{p_b},{p_cc}}},{p_i} end "
+        f"return {p_a},{p_b},{p_cc},{p_i} end "
         f"local function {ldp_v}({p_d},{p_i}) "
         f"local {p_isvararg}={p_d}[{p_i}]==1 local {p_params}={p_d}[{p_i}+1] {p_i}={p_i}+2 "
         f"local {p_nupvals}={u16_v}({p_d},{p_i}) {p_i}={p_i}+2 "
@@ -4328,7 +4481,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"local {p_consts}=setmetatable({{}},{{__index={c_raw_v},__newindex=function() error({_hidden_str_lit('Melodie: constant pool is protected and read-only', rng)},0) end,__tostring=function() return {_hidden_str_lit('Melodie: encrypted constant container', rng)} end,__metatable=false}}) "
         f"local {p_nins}={u16_v}({p_d},{p_i}) {p_i}={p_i}+2 "
         f"local {p_pseed}={p_d}[{p_i}] {p_i}={p_i}+1 "
-        f"local {p_ins}={{}} "
+        f"local {p_iop}={{}} local {p_ia}={{}} local {p_ib}={{}} local {p_ic}={{}} "
         f"local {p_rstate}={p_pseed} local {p_rprev}={p_pseed} "
         f"for {p_ii}=1,{p_nins} do "
         f"local {p_raw}={p_d}[{p_i}] {p_i}={p_i}+1 "
@@ -4336,38 +4489,56 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"local {p_mask}={bxor_e(p_newstate, f'({p_rprev}*31)%256')}%256 "
         f"local {p_op}={bxor_e(p_raw, p_mask)}%256 "
         f"{p_rstate}={p_newstate} {p_rprev}={p_op} "
-        f"local {p_iv},{p_ni}={ldi_v}({p_d},{p_i},{p_op}) "
-        f"{p_ins}[{p_ii}]={p_iv} {p_i}={p_ni} "
+        f"local {p_a_tmp},{p_b_tmp},{p_c_tmp},{p_ni}={ldi_v}({p_d},{p_i},{p_op}) "
+        f"{p_iop}[{p_ii}]={p_op} {p_ia}[{p_ii}]={p_a_tmp} {p_ib}[{p_ii}]={p_b_tmp} {p_ic}[{p_ii}]={p_c_tmp} {p_i}={p_ni} "
         f"end "
-        f"return {{is_vararg={p_isvararg},params={p_params},updescs={p_updescs},protos={p_protos},consts={p_consts},ins={p_ins}}},{p_i} end "
+        f"return {{is_vararg={p_isvararg},params={p_params},updescs={p_updescs},protos={p_protos},consts={p_consts},iop={p_iop},ia={p_ia},ib={p_ib},ic={p_ic}}},{p_i} end "
         f"local {env_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
         f"local function {idchk_v}({p_idfn}) "
         f"return false end "
 
         f"local function {exec_v}({p_proto},{ubox_v},...) "
         f"local {p_vr}={{}} "
-        f"local {p_rb}={{}} "
-        f"local {p_vtop}=0 "
+        + (f"local {p_rb} " if use_fast else f"local {p_rb}={{}} ")
+        + f"local {p_vtop}=0 "
+        f"local {p_va} "
+        f"local {p_van}=0 "
+        f"local {p_np}={p_proto}.{f_pr} "
+        f"if {p_proto}.{f_va} then "
         f"local {args_v}={{...}} "
         f"local {nargs_v}=select('#',...) "
-        f"local {p_va}={{}} "
-        f"local {p_van}=0 "
-        f"if {p_proto}.{f_va} then "
-        f"for {i_v}={p_proto}.{f_pr}+1,{nargs_v} do {p_va}[{i_v}-{p_proto}.{f_pr}]={args_v}[{i_v}] end "
-        f"{p_van}={nargs_v}-{p_proto}.{f_pr} if {p_van}<0 then {p_van}=0 end "
+        f"{p_va}={{}} "
+        f"for {i_v}={p_np}+1,{nargs_v} do {p_va}[{i_v}-{p_np}]={args_v}[{i_v}] end "
+        f"{p_van}={nargs_v}-{p_np} if {p_van}<0 then {p_van}=0 end "
+        f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
+        f"else "
+        f"if {p_np}==1 then {p_vr}[1]=... "
+        f"elseif {p_np}==2 then {p_vr}[1],{p_vr}[2]=... "
+        f"elseif {p_np}==3 then {p_vr}[1],{p_vr}[2],{p_vr}[3]=... "
+        f"elseif {p_np}==4 then {p_vr}[1],{p_vr}[2],{p_vr}[3],{p_vr}[4]=... "
+        f"elseif {p_np}>4 then "
+        f"local {args_v}={{...}} "
+        f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
         f"end "
-        f"for {i_v}=1,{p_proto}.{f_pr} do {p_vr}[{i_v}-1]={args_v}[{i_v}] end "
+        f"end "
         f"local {consts_v}={p_proto}.{f_ct} "
-        f"local {p_ins}={p_proto}.{f_in} "
+        f"local {p_iop}={p_proto}.iop "
+        f"local {p_ia}={p_proto}.ia "
+        f"local {p_ib}={p_proto}.ib "
+        f"local {p_ic}={p_proto}.ic "
+        f"local {p_nins2}=#{p_iop} "
         f"local {protos_v}={p_proto}.{f_pt} "
-        f"local function {p_getreg}({p_regparam}) local {p_x}={p_rb}[{p_regparam}] if {p_x}~=nil then return {p_x}.v end return {p_vr}[{p_regparam}] end "
-        f"local function {p_setreg}({p_regparam},{p_val}) local {p_x}={p_rb}[{p_regparam}] if {p_x}~=nil then {p_x}.v={p_val} else {p_vr}[{p_regparam}]={p_val} end end "
-        f"local function {p_boxreg}({p_regparam}) "
-        f"local {p_x}={p_rb}[{p_regparam}] "
-        f"if {p_x}==nil then {p_x}={{v={p_vr}[{p_regparam}]}} {p_rb}[{p_regparam}]={p_x} end "
-        f"return {p_x} end "
+        + ("" if use_fast else
+           f"local function {p_getreg}({p_regparam}) local {p_x}={p_rb}[{p_regparam}] if {p_x}~=nil then return {p_x}.v end return {p_vr}[{p_regparam}] end "
+           f"local function {p_setreg}({p_regparam},{p_val}) local {p_x}={p_rb}[{p_regparam}] if {p_x}~=nil then {p_x}.v={p_val} else {p_vr}[{p_regparam}]={p_val} end end "
+           f"local function {p_boxreg}({p_regparam}) "
+           f"local {p_x}={p_rb}[{p_regparam}] "
+           f"if {p_x}==nil then {p_x}={{v={p_vr}[{p_regparam}]}} {p_rb}[{p_regparam}]={p_x} end "
+           f"return {p_x} end "
+        ) +
+        f"local {p_exec_canary}=0 "
         f"local {p_pc}=1 "
-        f"while {p_pc}<=#{p_ins} do "
+        f"while {p_pc}<={p_nins2} do "
         + (
             f"if {detect_var} then "
             f"local {p_tj1}={rng.randint(1000,9999)} "
@@ -4377,154 +4548,10 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
             f"end "
             if detect_var else ""
         ) +
-        f"local {p_rd}={p_ins}[{p_pc}] "
-        f"local {p_op2}={p_rd}[1] local {p_a2}={p_rd}[2] local {p_b2}={p_rd}[3] local {p_c2}={p_rd}[4] "
+        f"local {p_op2}={p_iop}[{p_pc}] local {p_a2}={p_ia}[{p_pc}] local {p_b2}={p_ib}[{p_pc}] local {p_c2}={p_ic}[{p_pc}] "
         f"{p_pc}={p_pc}+1 "
-        f"if {O('LOAD_CONST')} then {p_setreg}({p_a2},{consts_v}[{p_b2}+1]) "
-        f"elseif {O('LOAD_VAR')} then {p_setreg}({p_a2},{p_getreg}({p_b2})) "
-        f"elseif {O('SET_VAR')} then {p_setreg}({p_b2},{p_getreg}({p_a2})) "
-        f"elseif {O('LOAD_GLOBAL')} then {p_setreg}({p_a2},{env_v}[{consts_v}[{p_b2}+1]]) "
-        f"elseif {O('SET_GLOBAL')} then {env_v}[{consts_v}[{p_a2}+1]]={p_getreg}({p_b2}) "
-        f"elseif {O('LOAD_UPVAL')} then "
-        f"local {p_x}={ubox_v}[{p_b2}] "
-        f"if {p_x} then {p_setreg}({p_a2},{p_x}.v) else {p_setreg}({p_a2},nil) end "
-        f"elseif {O('SET_UPVAL')} then "
-        f"local {p_x}={ubox_v}[{p_a2}] "
-        f"if {p_x} then {p_x}.v={p_getreg}({p_b2}) end "
-        f"elseif {O('GET_TABLE')} then {p_setreg}({p_a2},{p_getreg}({p_b2})[{p_getreg}({p_c2})]) "
-        f"elseif {O('SET_TABLE')} then {p_getreg}({p_a2})[{p_getreg}({p_b2})]={p_getreg}({p_c2}) "
-        f"elseif {O('NEW_TABLE')} then {p_setreg}({p_a2},{{}}) "
-        f"elseif {O('SET_LIST')} then {p_getreg}({p_a2})[{consts_v}[{p_b2}+1]]={p_getreg}({p_c2}) "
-        f"elseif {O('SET_LIST_MULTI')} then "
-        f"local {p_jj}={p_b2} local {p_kk}={consts_v}[{p_c2}+1] "
-        f"local {p_t}={p_getreg}({p_a2}) "
-        f"while {p_jj}<{p_vtop} do {p_t}[{p_kk}]={p_getreg}({p_jj}) {p_kk}={p_kk}+1 {p_jj}={p_jj}+1 end "
-        f"elseif {O('GET_FIELD')} then {p_setreg}({p_a2},{p_getreg}({p_b2})[{consts_v}[{p_c2}+1]]) "
-        f"elseif {O('SET_FIELD')} then {p_getreg}({p_a2})[{consts_v}[{p_b2}+1]]={p_getreg}({p_c2}) "
-        f"elseif {O('ADD')} then {p_setreg}({p_a2},{p_getreg}({p_b2})+{p_getreg}({p_c2})) "
-        f"elseif {O('SUB')} then {p_setreg}({p_a2},{p_getreg}({p_b2})-{p_getreg}({p_c2})) "
-        f"elseif {O('MUL')} then {p_setreg}({p_a2},{p_getreg}({p_b2})*{p_getreg}({p_c2})) "
-        f"elseif {O('DIV')} then {p_setreg}({p_a2},{p_getreg}({p_b2})/{p_getreg}({p_c2})) "
-        f"elseif {O('MOD')} then {p_setreg}({p_a2},{p_getreg}({p_b2})%{p_getreg}({p_c2})) "
-        f"elseif {O('POW')} then {p_setreg}({p_a2},{p_getreg}({p_b2})^{p_getreg}({p_c2})) "
-        f"elseif {O('CONCAT')} then {p_setreg}({p_a2},{p_getreg}({p_b2})..{p_getreg}({p_c2})) "
-        f"elseif {O('IDIV')} then {p_setreg}({p_a2},{idiv_e(f'{p_getreg}({p_b2})', f'{p_getreg}({p_c2})')}) "
-        f"elseif {O('BAND')} then {p_setreg}({p_a2},{band_e(f'{p_getreg}({p_b2})', f'{p_getreg}({p_c2})')}) "
-        f"elseif {O('BOR')} then {p_setreg}({p_a2},{bor_e(f'{p_getreg}({p_b2})', f'{p_getreg}({p_c2})')}) "
-        f"elseif {O('BXOR')} then {p_setreg}({p_a2},{bxor_e(f'{p_getreg}({p_b2})', f'{p_getreg}({p_c2})')}) "
-        f"elseif {O('BNOT')} then {p_setreg}({p_a2},{bnot_e(f'{p_getreg}({p_b2})')}) "
-        f"elseif {O('SHL')} then {p_setreg}({p_a2},{lshift_e(f'{p_getreg}({p_b2})', f'{p_getreg}({p_c2})')}) "
-        f"elseif {O('SHR')} then {p_setreg}({p_a2},{rshift_e(f'{p_getreg}({p_b2})', f'{p_getreg}({p_c2})')}) "
-        f"elseif {O('UNM')} then {p_setreg}({p_a2},-{p_getreg}({p_b2})) "
-        f"elseif {O('LEN')} then {p_setreg}({p_a2},#{p_getreg}({p_b2})) "
-        f"elseif {O('NOT')} then {p_setreg}({p_a2},not {p_getreg}({p_b2})) "
-        f"elseif {O('AND')} then "
-        f"if not {p_getreg}({p_b2}) then {p_setreg}({p_a2},{p_getreg}({p_b2})) else {p_setreg}({p_a2},{p_getreg}({p_c2})) end "
-        f"elseif {O('OR')} then "
-        f"if {p_getreg}({p_b2}) then {p_setreg}({p_a2},{p_getreg}({p_b2})) else {p_setreg}({p_a2},{p_getreg}({p_c2})) end "
-        f"elseif {O('EQ')} then {p_setreg}({p_a2},({p_getreg}({p_b2})=={p_getreg}({p_c2}))) "
-        f"elseif {O('NE')} then {p_setreg}({p_a2},({p_getreg}({p_b2})~={p_getreg}({p_c2}))) "
-        f"elseif {O('LT')} then {p_setreg}({p_a2},({p_getreg}({p_b2})<{p_getreg}({p_c2}))) "
-        f"elseif {O('LE')} then {p_setreg}({p_a2},({p_getreg}({p_b2})<={p_getreg}({p_c2}))) "
-        f"elseif {O('GT')} then {p_setreg}({p_a2},({p_getreg}({p_b2})>{p_getreg}({p_c2}))) "
-        f"elseif {O('GE')} then {p_setreg}({p_a2},({p_getreg}({p_b2})>={p_getreg}({p_c2}))) "
-        f"elseif {O('JUMP')} then {p_pc}={p_a2}+1 "
-        f"elseif {O('JUMP_REG')} then {p_pc}=({p_getreg}({p_a2}) or #{p_ins})+1 "
-        f"elseif {O('JUMP_FALSE')} then if not {p_getreg}({p_a2}) then {p_pc}={p_b2}+1 end "
-        f"elseif {O('JUMP_TRUE')} then if {p_getreg}({p_a2}) then {p_pc}={p_b2}+1 end "
-        f"elseif {O('JUMP_FALSE_NK')} then if not {p_getreg}({p_a2}) then {p_pc}={p_b2}+1 end "
-        f"elseif {O('JUMP_TRUE_NK')} then if {p_getreg}({p_a2}) then {p_pc}={p_b2}+1 end "
-        f"elseif {O('CALL')} then "
-        f"local {p_fnv}={p_getreg}({p_a2}) local {p_nargs2}={p_b2} local {p_nret}={p_c2} "
-        f"local {p_callargs}={{}} local {p_ncallargs}=0 "
-        f"if {p_nargs2}==255 then "
-        f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={p_getreg}({p_jj}) {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
-        f"{p_ncallargs}={p_kk}-1 "
-        f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}={p_nargs2} end "
-        f"if type({p_fnv})=='function' or type({p_fnv})=='table' or type({p_fnv})=='userdata' then "
-        f"if {idchk_v}({p_fnv}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
-        f"local {p_res}={pack_v}({p_fnv}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
-        f"if {p_nret}==255 then "
-        f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-        f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
-        f"{p_vtop}={p_a2}+{p_res}.n "
-        f"elseif {p_nret}>0 then {p_setreg}({p_a2},{p_res}[1]) end "
-        f"else error('attempt to call a '..type({p_fnv})..' value',0) end "
-        f"elseif {O('CALL_METHOD')} then "
-        f"local {p_objv}={p_getreg}({p_a2}) local {p_mkey}={consts_v}[{p_b2}+1] "
-        f"local {p_rawc}={p_c2} local {p_multi}=false "
-        f"if {p_rawc}>=256 then {p_multi}=true {p_rawc}={p_rawc}-256 end "
-        f"local {p_nargs2}={p_rawc} "
-        f"local {p_mfn}={p_objv}[{p_mkey}] "
-        f"local {p_callargs}={{{p_objv}}} local {p_ncallargs}=1 "
-        f"if {p_nargs2}==255 then "
-        f"local {p_jj}={p_a2}+1 local {p_kk}=2 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={p_getreg}({p_jj}) {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
-        f"{p_ncallargs}={p_kk}-1 "
-        f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}+1]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}=1+{p_nargs2} end "
-        f"if type({p_mfn})=='function' then "
-        f"if {idchk_v}({p_mfn}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
-        f"local {p_res}={pack_v}({p_mfn}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
-        f"if {p_multi} then "
-        f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-        f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
-        f"{p_vtop}={p_a2}+{p_res}.n "
-        f"elseif {p_res}.n>=1 then {p_setreg}({p_a2},{p_res}[1]) else {p_setreg}({p_a2},nil) end "
-        f"else error('attempt to call a '..type({p_mfn})..' value',0) end "
-        f"elseif {O('RETURN')} then "
-        f"local {p_rbb}={p_a2} local {p_nret}={p_b2} "
-        f"if {p_nret}==1 then local {p_res}={p_getreg}({p_rbb}) for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return {p_res} "
-        f"elseif {p_nret}==0 then for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return "
-        f"elseif {p_nret}==255 then "
-        f"local {p_res}={{}} local {p_jj}=0 "
-        f"while {p_rbb}+{p_jj}<{p_vtop} do {p_res}[{p_jj}+1]={p_getreg}({p_rbb}+{p_jj}) {p_jj}={p_jj}+1 end "
-        f"for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end "
-        f"return {unpack_v}({p_res}) "
-        f"else local {p_res}={{}} for {p_jj}=0,{p_nret}-1 do {p_res}[{p_jj}+1]={p_getreg}({p_rbb}+{p_jj}) end "
-        f"for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end "
-        f"return {unpack_v}({p_res}) end "
-        f"elseif {O('RETURN_NONE')} then for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return "
-        f"elseif {O('VARARG')} then "
-        f"local {p_nret}={p_b2} "
-        f"if {p_nret}==255 then for {p_jj}=1,{p_van} do {p_setreg}({p_a2}+{p_jj}-1,{p_va}[{p_jj}]) end "
-        f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_van} and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
-        f"{p_vtop}={p_a2}+{p_van} "
-        f"elseif {p_nret}==1 then {p_setreg}({p_a2},{p_va}[1]) end "
-        f"elseif {O('CLOSURE')} then "
-        f"local {p_cp}={protos_v}[{p_b2}+1] "
-        f"local {p_childubox}={{}} "
-        f"for {p_ii}=1,#{p_cp}.{f_up} do "
-        f"local {p_ud}={p_cp}.{f_up}[{p_ii}] "
-        f"if {p_ud}.kind==0 then {p_childubox}[{p_ii}-1]={p_boxreg}({p_ud}.idx) "
-        f"else {p_childubox}[{p_ii}-1]={ubox_v}[{p_ud}.idx] end "
+        f"{dispatch_tree}"
         f"end "
-        f"{p_setreg}({p_a2},function(...) return {exec_v}({p_cp},{p_childubox},...) end) "
-        f"elseif {O('FOR_PREP')} then "
-        f"local {p_iv}={p_getreg}({p_a2}) local {p_lim}={p_getreg}({p_a2}+1) local {p_st}={p_getreg}({p_a2}+2) "
-        f"if not(({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim})) then {p_pc}={p_b2}+1 "
-        f"else {p_setreg}({p_a2}+3,{p_iv}) end "
-        f"elseif {O('FOR_LOOP')} then "
-        f"local {p_iv}={p_getreg}({p_a2}+3)+{p_getreg}({p_a2}+2) "
-        f"local {p_lim}={p_getreg}({p_a2}+1) local {p_st}={p_getreg}({p_a2}+2) "
-        f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {p_setreg}({p_a2}+3,{p_iv}) {p_pc}={p_b2}+1 end "
-        f"elseif {O('TFOR_CALL')} then "
-        f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
-        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) elseif type({p_itf})=='table' then {p_itf},{p_stt},{p_ctl}=next,{p_itf},nil end {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end "
-        f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
-        f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
-        f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
-        f"for {p_jj}=1,{p_c2} do {p_setreg}({p_a2}+2+{p_jj},{p_res}[{p_jj}]) end "
-        f"{p_setreg}({p_a2}+2,{p_res}[1]) end "
-        f"elseif {O('TFOR_LOOP')} then "
-        f"if {p_getreg}({p_a2})==nil then {p_pc}={p_b2}+1 end "
-        f"elseif {O('CLOSE_UPVAL')} then "
-        f"local {p_x}={p_rb}[{p_a2}] if {p_x}~=nil then {p_vr}[{p_a2}]={p_x}.v {p_rb}[{p_a2}]=nil end "
-        f"elseif {O('MOVE')} then {p_setreg}({p_a2},{p_getreg}({p_b2})) "
-        f"else "
-        f"print({_hidden_str_lit('Melodie caught an illegal opcode modification :3', rng)}) "
-        f"error('',0) "
-        f"end "
-        f"end "
-        f"for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end "
         f"end "
 
         f"local {fn_v} "

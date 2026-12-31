@@ -247,7 +247,7 @@ class Obfuscator:
         )
         return expr
 
-    def obfuscate(self, force_vm=False, force_fold=False, anti_tamper_level="full", hide_vm_source=False, at_version="v3", at_target="luau", cff_mode="full", no_hmac=False):
+    def obfuscate(self, force_vm=False, force_fold=False, anti_tamper_level="full", hide_vm_source=False, at_version="v3", at_target="luau", cff_mode="full", no_hmac=False, fast_vm=True):
         source = self.source
         rng = self.rng
 
@@ -401,7 +401,7 @@ class Obfuscator:
                     at_bc, at_opmap, at_fmt = at_bc_res
                     at_data_expr = self.build_vm_data_expr(at_bc, prims, at_binding=None, at_meta=None)
                     at_encode_fn = bytecode_to_lua if at_fmt == "mltn" else bytecode_to_lua_legacy
-                    at_payload = at_encode_fn(at_bc, rng, gen_name, at_opmap, data_expr=at_data_expr, detect_var=detect_var, key_expr=prims.get("key"), target=at_target)
+                    at_payload = at_encode_fn(at_bc, rng, gen_name, at_opmap, data_expr=at_data_expr, detect_var=detect_var, key_expr=prims.get("key"), target=at_target, fast_vm=fast_vm)
                     at_det_res = gen_name()
                     at_meta = at_meta_vm
                     if use_v3_binding:
@@ -564,7 +564,7 @@ class Obfuscator:
         if use_vm:
             data_expr = self.build_vm_data_expr(bytecode, prims, at_binding=at_binding if not hide_vm_source else None, at_meta=at_meta)
             encode_fn = bytecode_to_lua if bc_format == "mltn" else bytecode_to_lua_legacy
-            payload = encode_fn(bytecode, rng, gen_name, opmap, data_expr=data_expr, detect_var=detect_var, key_expr=prims.get("key"), target=at_target)
+            payload = encode_fn(bytecode, rng, gen_name, opmap, data_expr=data_expr, detect_var=detect_var, key_expr=prims.get("key"), target=at_target, fast_vm=fast_vm)
             vmres_v = gen_name()
             if hide_vm_source:
                 chunk_src = f"return (function(...) {payload} end)(...)"
