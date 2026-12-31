@@ -415,11 +415,12 @@ class Compiler:
         self.scope = self.scope.parent
         self.scope.reg_counter[0] = saved_reg
 
-    def emit_close_upvals(self, from_reg):
+    def emit_close_upvals(self, from_reg, remove=True):
         regs = sorted(r for r in self.captured_regs if r >= from_reg)
         for r in regs:
             self.emit(OP_CLOSE_UPVAL, r)
-        self.captured_regs -= set(regs)
+        if remove:
+            self.captured_regs -= set(regs)
 
     def resolve(self, name):
         local_reg = self.scope.resolve_local(name)
@@ -834,6 +835,7 @@ class Compiler:
                     tr = self.scope.reg_counter[0]
                     self.scope.reg_counter[0] = tr + need
                     self._call_multiret(v, tr)
+                    self.scope.reg_counter[0] = tr + need
                     for k in range(need):
                         tmps.append(tr + k)
                 else:
@@ -1031,12 +1033,17 @@ class Compiler:
         self._stmts(node['body'])
         for cp in self.continue_patches:
             self.patch(cp, a=self.pc())
-        self.emit_close_upvals(saved)
+        self.emit_close_upvals(saved, remove=not bool(self.break_patches))
         self.pop_scope(saved)
         self.emit(OP_JUMP, loop_start)
         self.patch(jf, b=self.pc())
-        for bp in self.break_patches:
-            self.patch(bp, a=self.pc())
+        if self.break_patches:
+            skip_break = self.emit(OP_JUMP, 0)
+            break_target = self.pc()
+            self.emit_close_upvals(saved, remove=True)
+            for bp in self.break_patches:
+                self.patch(bp, a=break_target)
+            self.patch(skip_break, a=self.pc())
         self.break_patches = old_breaks
         self.continue_patches = old_continues
 
@@ -1054,11 +1061,16 @@ class Compiler:
         self.scope.reg_counter[0] += 1
         self._expr(node['cond'], cond_r)
         self.scope.reg_counter[0] = cond_r
-        self.emit_close_upvals(saved)
+        self.emit_close_upvals(saved, remove=not bool(self.break_patches))
         self.emit(OP_JUMP_FALSE, cond_r, loop_start)
         self.pop_scope(saved)
-        for bp in self.break_patches:
-            self.patch(bp, a=self.pc())
+        if self.break_patches:
+            skip_break = self.emit(OP_JUMP, 0)
+            break_target = self.pc()
+            self.emit_close_upvals(saved, remove=True)
+            for bp in self.break_patches:
+                self.patch(bp, a=break_target)
+            self.patch(skip_break, a=self.pc())
         self.break_patches = old_breaks
         self.continue_patches = old_continues
 
@@ -1086,13 +1098,18 @@ class Compiler:
         cont_target = self.pc()
         for cp in self.continue_patches:
             self.patch(cp, a=cont_target)
-        self.emit_close_upvals(var_r)
+        self.emit_close_upvals(var_r, remove=not bool(self.break_patches))
         self.pop_scope(saved_reg + 4)
         fl = self.emit(OP_FOR_LOOP, init_r, 0)
         self.patch(fp, b=self.pc())
         self.patch(fl, b=loop_start)
-        for bp in self.break_patches:
-            self.patch(bp, a=self.pc())
+        if self.break_patches:
+            skip_break = self.emit(OP_JUMP, 0)
+            break_target = self.pc()
+            self.emit_close_upvals(var_r, remove=True)
+            for bp in self.break_patches:
+                self.patch(bp, a=break_target)
+            self.patch(skip_break, a=self.pc())
         self.break_patches = old_breaks
         self.continue_patches = old_continues
         self.scope.reg_counter[0] = saved_reg
@@ -1141,12 +1158,17 @@ class Compiler:
         cont_target = self.pc()
         for cp in self.continue_patches:
             self.patch(cp, a=cont_target)
-        self.emit_close_upvals(var_regs[0] if var_regs else ctrl_r + 1)
+        self.emit_close_upvals(var_regs[0] if var_regs else ctrl_r + 1, remove=not bool(self.break_patches))
         self.pop_scope(saved_reg + 3 + len(node['vars']))
         self.emit(OP_JUMP, loop_start)
         self.patch(jf, b=self.pc())
-        for bp in self.break_patches:
-            self.patch(bp, a=self.pc())
+        if self.break_patches:
+            skip_break = self.emit(OP_JUMP, 0)
+            break_target = self.pc()
+            self.emit_close_upvals(var_regs[0] if var_regs else ctrl_r + 1, remove=True)
+            for bp in self.break_patches:
+                self.patch(bp, a=break_target)
+            self.patch(skip_break, a=self.pc())
         self.break_patches = old_breaks
         self.continue_patches = old_continues
         self.scope.reg_counter[0] = saved_reg
@@ -1984,7 +2006,7 @@ def _get_vm_dialect_prims(target, gen_name_fn):
         def bnot_e(a): return f"{bnot_v}({a})"
         def lshift_e(a, b): return f"{lshift_v}({a},{b})"
         def rshift_e(a, b): return f"{rshift_v}({a},{b})"
-        def idiv_e(a, b): return f"math.floor(({a})/({b}))"
+        def idiv_e(a, b): return f"(({a})//({b}))" if target in ("luau", "roblox") else f"math.floor(({a})/({b}))"
 
     return {
         "prologue": prologue,
@@ -2361,12 +2383,12 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
                 f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={p_getreg}({p_jj}) {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
                 f"{p_ncallargs}={p_kk}-1 "
                 f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}={p_nargs2} end "
-                f"if type({p_fnv})=='function' then "
+                f"if type({p_fnv})=='function' or type({p_fnv})=='table' or type({p_fnv})=='userdata' then "
                 f"if {idchk_v}({p_fnv}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
                 f"local {p_res}={pack_v}({p_fnv}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
                 f"if {p_nret}==255 then "
                 f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+{p_res}.n,nil) "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
                 f"{p_vtop}={p_a2}+{p_res}.n "
                 f"elseif {p_nret}>0 then {p_setreg}({p_a2},{p_res}[1]) end "
                 f"else error('attempt to call a '..type({p_fnv})..' value',0) end "
@@ -2388,9 +2410,9 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
                 f"local {p_res}={pack_v}({p_mfn}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
                 f"if {p_multi} then "
                 f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+{p_res}.n,nil) "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
                 f"{p_vtop}={p_a2}+{p_res}.n "
-                f"elseif {p_res}.n>=1 then {p_setreg}({p_a2},{p_res}[1]) end "
+                f"elseif {p_res}.n>=1 then {p_setreg}({p_a2},{p_res}[1]) else {p_setreg}({p_a2},nil) end "
                 f"else error('attempt to call a '..type({p_mfn})..' value',0) end "
             )
         elif op_name == "RETURN":
@@ -2413,7 +2435,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
             body = (
                 f"local {p_nret}={p_b2} "
                 f"if {p_nret}==255 then for {p_jj}=1,{p_van} do {p_setreg}({p_a2}+{p_jj}-1,{p_va}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+{p_van},nil) "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_van} and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
                 f"{p_vtop}={p_a2}+{p_van} "
                 f"elseif {p_nret}==1 then {p_setreg}({p_a2},{p_va}[1]) end "
             )
@@ -2443,6 +2465,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         elif op_name == "TFOR_CALL":
             body = (
                 f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
+        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end end "
                 f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
                 f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
                 f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
@@ -2744,32 +2767,6 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         f"return {{{f_va}={p_isvararg},{f_pr}={p_params},{f_up}={p_updescs},{f_pt}={p_protos},{f_ct}={p_consts},{f_in}={p_ins},{f_trap}={p_trapidx}}},{p_i} end "
         f"local {env_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
         f"local function {idchk_v}({p_idfn}) "
-        f"if type({p_idfn})~='function' then return false end "
-        f"if debug and debug.info then "
-        f"local {p_idok1},{p_idsrc}=pcall(debug.info,{p_idfn},'s') "
-        f"if {p_idok1} and {p_idsrc}=='[C]' then "
-        f"if debug.getupvalues then "
-        f"local {p_idok2},{p_idups}=pcall(debug.getupvalues,{p_idfn}) "
-        f"if {p_idok2} and type({p_idups})=='table' and next({p_idups})~=nil then return true end "
-        f"end "
-        f"if islclosure then "
-        f"local {p_idok3},{p_idisl}=pcall(islclosure,{p_idfn}) "
-        f"if {p_idok3} and {p_idisl} then return true end "
-        f"end "
-        f"if is_synapse_function then "
-        f"local {p_idok4},{p_idisf}=pcall(is_synapse_function,{p_idfn}) "
-        f"if {p_idok4} and {p_idisf} then return true end "
-        f"end "
-        f"end "
-        f"elseif debug and debug.getinfo then "
-        f"local {p_idok1},{p_idsrc}=pcall(debug.getinfo,{p_idfn},'S') "
-        f"if {p_idok1} and type({p_idsrc})=='table' and ({p_idsrc}.short_src=='[C]' or {p_idsrc}.what=='C') then "
-        f"if debug.getupvalues then "
-        f"local {p_idok2},{p_idups}=pcall(debug.getupvalues,{p_idfn}) "
-        f"if {p_idok2} and type({p_idups})=='table' and next({p_idups})~=nil then return true end "
-        f"end "
-        f"end "
-        f"end "
         f"return false end "
 
         f"local function {exec_v}({p_proto},{ubox_v},...) "
@@ -3107,12 +3104,12 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
                 f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={p_getreg}({p_jj}) {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
                 f"{p_ncallargs}={p_kk}-1 "
                 f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}={p_nargs2} end "
-                f"if type({p_fnv})=='function' then "
+                f"if type({p_fnv})=='function' or type({p_fnv})=='table' or type({p_fnv})=='userdata' then "
                 f"if {idchk_v}({p_fnv}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
                 f"local {p_res}={pack_v}({p_fnv}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
                 f"if {p_nret}==255 then "
                 f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+{p_res}.n,nil) "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
                 f"{p_vtop}={p_a2}+{p_res}.n "
                 f"elseif {p_nret}>0 then {p_setreg}({p_a2},{p_res}[1]) end "
                 f"else error('attempt to call a '..type({p_fnv})..' value',0) end "
@@ -3134,9 +3131,9 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
                 f"local {p_res}={pack_v}({p_mfn}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
                 f"if {p_multi} then "
                 f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+{p_res}.n,nil) "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
                 f"{p_vtop}={p_a2}+{p_res}.n "
-                f"elseif {p_res}.n>=1 then {p_setreg}({p_a2},{p_res}[1]) end "
+                f"elseif {p_res}.n>=1 then {p_setreg}({p_a2},{p_res}[1]) else {p_setreg}({p_a2},nil) end "
                 f"else error('attempt to call a '..type({p_mfn})..' value',0) end "
             )
         elif op_name == "RETURN":
@@ -3159,7 +3156,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
             body = (
                 f"local {p_nret}={p_b2} "
                 f"if {p_nret}==255 then for {p_jj}=1,{p_van} do {p_setreg}({p_a2}+{p_jj}-1,{p_va}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+{p_van},nil) "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_van} and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
                 f"{p_vtop}={p_a2}+{p_van} "
                 f"elseif {p_nret}==1 then {p_setreg}({p_a2},{p_va}[1]) end "
             )
@@ -3189,6 +3186,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         elif op_name == "TFOR_CALL":
             body = (
                 f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
+        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end end "
                 f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
                 f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
                 f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
@@ -3441,32 +3439,6 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"return {{is_vararg={p_isvararg},params={p_params},updescs={p_updescs},protos={p_protos},consts={p_consts},ins={p_ins}}},{p_i} end "
         f"local {env_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
         f"local function {idchk_v}({p_idfn}) "
-        f"if type({p_idfn})~='function' then return false end "
-        f"if debug and debug.info then "
-        f"local {p_idok1},{p_idsrc}=pcall(debug.info,{p_idfn},'s') "
-        f"if {p_idok1} and {p_idsrc}=='[C]' then "
-        f"if debug.getupvalues then "
-        f"local {p_idok2},{p_idups}=pcall(debug.getupvalues,{p_idfn}) "
-        f"if {p_idok2} and type({p_idups})=='table' and next({p_idups})~=nil then return true end "
-        f"end "
-        f"if islclosure then "
-        f"local {p_idok3},{p_idisl}=pcall(islclosure,{p_idfn}) "
-        f"if {p_idok3} and {p_idisl} then return true end "
-        f"end "
-        f"if is_synapse_function then "
-        f"local {p_idok4},{p_idisf}=pcall(is_synapse_function,{p_idfn}) "
-        f"if {p_idok4} and {p_idisf} then return true end "
-        f"end "
-        f"end "
-        f"elseif debug and debug.getinfo then "
-        f"local {p_idok1},{p_idsrc}=pcall(debug.getinfo,{p_idfn},'S') "
-        f"if {p_idok1} and type({p_idsrc})=='table' and ({p_idsrc}.short_src=='[C]' or {p_idsrc}.what=='C') then "
-        f"if debug.getupvalues then "
-        f"local {p_idok2},{p_idups}=pcall(debug.getupvalues,{p_idfn}) "
-        f"if {p_idok2} and type({p_idups})=='table' and next({p_idups})~=nil then return true end "
-        f"end "
-        f"end "
-        f"end "
         f"return false end "
 
         f"local function {exec_v}({p_proto},{ubox_v},...) "
@@ -3566,12 +3538,12 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={p_getreg}({p_jj}) {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
         f"{p_ncallargs}={p_kk}-1 "
         f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}={p_nargs2} end "
-        f"if type({p_fnv})=='function' then "
+        f"if type({p_fnv})=='function' or type({p_fnv})=='table' or type({p_fnv})=='userdata' then "
         f"if {idchk_v}({p_fnv}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
         f"local {p_res}={pack_v}({p_fnv}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
         f"if {p_nret}==255 then "
         f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-        f"{p_setreg}({p_a2}+{p_res}.n,nil) "
+        f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
         f"{p_vtop}={p_a2}+{p_res}.n "
         f"elseif {p_nret}>0 then {p_setreg}({p_a2},{p_res}[1]) end "
         f"else error('attempt to call a '..type({p_fnv})..' value',0) end "
@@ -3591,9 +3563,9 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"local {p_res}={pack_v}({p_mfn}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
         f"if {p_multi} then "
         f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-        f"{p_setreg}({p_a2}+{p_res}.n,nil) "
+        f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
         f"{p_vtop}={p_a2}+{p_res}.n "
-        f"elseif {p_res}.n>=1 then {p_setreg}({p_a2},{p_res}[1]) end "
+        f"elseif {p_res}.n>=1 then {p_setreg}({p_a2},{p_res}[1]) else {p_setreg}({p_a2},nil) end "
         f"else error('attempt to call a '..type({p_mfn})..' value',0) end "
         f"elseif {O('RETURN')} then "
         f"local {p_rbb}={p_a2} local {p_nret}={p_b2} "
@@ -3611,7 +3583,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"elseif {O('VARARG')} then "
         f"local {p_nret}={p_b2} "
         f"if {p_nret}==255 then for {p_jj}=1,{p_van} do {p_setreg}({p_a2}+{p_jj}-1,{p_va}[{p_jj}]) end "
-        f"{p_setreg}({p_a2}+{p_van},nil) "
+        f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_van} and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
         f"{p_vtop}={p_a2}+{p_van} "
         f"elseif {p_nret}==1 then {p_setreg}({p_a2},{p_va}[1]) end "
         f"elseif {O('CLOSURE')} then "
@@ -3633,6 +3605,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {p_setreg}({p_a2}+3,{p_iv}) {p_pc}={p_b2}+1 end "
         f"elseif {O('TFOR_CALL')} then "
         f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
+        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end end "
         f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
         f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
         f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
@@ -3918,12 +3891,12 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
                 f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={p_getreg}({p_jj}) {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
                 f"{p_ncallargs}={p_kk}-1 "
                 f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}={p_nargs2} end "
-                f"if type({p_fnv})=='function' then "
+                f"if type({p_fnv})=='function' or type({p_fnv})=='table' or type({p_fnv})=='userdata' then "
                 f"if {idchk_v}({p_fnv}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
                 f"local {p_res}={pack_v}({p_fnv}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
                 f"if {p_nret}==255 then "
                 f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+{p_res}.n,nil) "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
                 f"{p_vtop}={p_a2}+{p_res}.n "
                 f"elseif {p_nret}>0 then {p_setreg}({p_a2},{p_res}[1]) end "
                 f"else error('attempt to call a '..type({p_fnv})..' value',0) end "
@@ -3945,9 +3918,9 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
                 f"local {p_res}={pack_v}({p_mfn}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
                 f"if {p_multi} then "
                 f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+{p_res}.n,nil) "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
                 f"{p_vtop}={p_a2}+{p_res}.n "
-                f"elseif {p_res}.n>=1 then {p_setreg}({p_a2},{p_res}[1]) end "
+                f"elseif {p_res}.n>=1 then {p_setreg}({p_a2},{p_res}[1]) else {p_setreg}({p_a2},nil) end "
                 f"else error('attempt to call a '..type({p_mfn})..' value',0) end "
             )
         elif op_name == "RETURN":
@@ -3970,7 +3943,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
             body = (
                 f"local {p_nret}={p_b2} "
                 f"if {p_nret}==255 then for {p_jj}=1,{p_van} do {p_setreg}({p_a2}+{p_jj}-1,{p_va}[{p_jj}]) end "
-                f"{p_setreg}({p_a2}+{p_van},nil) "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_van} and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
                 f"{p_vtop}={p_a2}+{p_van} "
                 f"elseif {p_nret}==1 then {p_setreg}({p_a2},{p_va}[1]) end "
             )
@@ -4000,6 +3973,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         elif op_name == "TFOR_CALL":
             body = (
                 f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
+        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end end "
                 f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
                 f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
                 f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "
@@ -4174,32 +4148,6 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"return {{is_vararg={p_isvararg},params={p_params},updescs={p_updescs},protos={p_protos},consts={p_consts},ins={p_ins}}},{p_i} end "
         f"local {env_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
         f"local function {idchk_v}({p_idfn}) "
-        f"if type({p_idfn})~='function' then return false end "
-        f"if debug and debug.info then "
-        f"local {p_idok1},{p_idsrc}=pcall(debug.info,{p_idfn},'s') "
-        f"if {p_idok1} and {p_idsrc}=='[C]' then "
-        f"if debug.getupvalues then "
-        f"local {p_idok2},{p_idups}=pcall(debug.getupvalues,{p_idfn}) "
-        f"if {p_idok2} and type({p_idups})=='table' and next({p_idups})~=nil then return true end "
-        f"end "
-        f"if islclosure then "
-        f"local {p_idok3},{p_idisl}=pcall(islclosure,{p_idfn}) "
-        f"if {p_idok3} and {p_idisl} then return true end "
-        f"end "
-        f"if is_synapse_function then "
-        f"local {p_idok4},{p_idisf}=pcall(is_synapse_function,{p_idfn}) "
-        f"if {p_idok4} and {p_idisf} then return true end "
-        f"end "
-        f"end "
-        f"elseif debug and debug.getinfo then "
-        f"local {p_idok1},{p_idsrc}=pcall(debug.getinfo,{p_idfn},'S') "
-        f"if {p_idok1} and type({p_idsrc})=='table' and ({p_idsrc}.short_src=='[C]' or {p_idsrc}.what=='C') then "
-        f"if debug.getupvalues then "
-        f"local {p_idok2},{p_idups}=pcall(debug.getupvalues,{p_idfn}) "
-        f"if {p_idok2} and type({p_idups})=='table' and next({p_idups})~=nil then return true end "
-        f"end "
-        f"end "
-        f"end "
         f"return false end "
 
         f"local function {exec_v}({p_proto},{ubox_v},...) "
@@ -4299,12 +4247,12 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={p_getreg}({p_jj}) {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
         f"{p_ncallargs}={p_kk}-1 "
         f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={p_getreg}({p_a2}+{p_jj}) end {p_ncallargs}={p_nargs2} end "
-        f"if type({p_fnv})=='function' then "
+        f"if type({p_fnv})=='function' or type({p_fnv})=='table' or type({p_fnv})=='userdata' then "
         f"if {idchk_v}({p_fnv}) then {detect_taint}for {p_jj}=0,#{p_vr} do {p_vr}[{p_jj}]=nil end return end "
         f"local {p_res}={pack_v}({p_fnv}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
         f"if {p_nret}==255 then "
         f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-        f"{p_setreg}({p_a2}+{p_res}.n,nil) "
+        f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
         f"{p_vtop}={p_a2}+{p_res}.n "
         f"elseif {p_nret}>0 then {p_setreg}({p_a2},{p_res}[1]) end "
         f"else error('attempt to call a '..type({p_fnv})..' value',0) end "
@@ -4324,9 +4272,9 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"local {p_res}={pack_v}({p_mfn}({unpack_v}({p_callargs},1,{p_ncallargs}))) "
         f"if {p_multi} then "
         f"for {p_jj}=1,{p_res}.n do {p_setreg}({p_a2}+{p_jj}-1,{p_res}[{p_jj}]) end "
-        f"{p_setreg}({p_a2}+{p_res}.n,nil) "
+        f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
         f"{p_vtop}={p_a2}+{p_res}.n "
-        f"elseif {p_res}.n>=1 then {p_setreg}({p_a2},{p_res}[1]) end "
+        f"elseif {p_res}.n>=1 then {p_setreg}({p_a2},{p_res}[1]) else {p_setreg}({p_a2},nil) end "
         f"else error('attempt to call a '..type({p_mfn})..' value',0) end "
         f"elseif {O('RETURN')} then "
         f"local {p_rbb}={p_a2} local {p_nret}={p_b2} "
@@ -4344,7 +4292,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"elseif {O('VARARG')} then "
         f"local {p_nret}={p_b2} "
         f"if {p_nret}==255 then for {p_jj}=1,{p_van} do {p_setreg}({p_a2}+{p_jj}-1,{p_va}[{p_jj}]) end "
-        f"{p_setreg}({p_a2}+{p_van},nil) "
+        f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_van} and {p_jj}<65536 then {p_setreg}({p_jj},nil) end end "
         f"{p_vtop}={p_a2}+{p_van} "
         f"elseif {p_nret}==1 then {p_setreg}({p_a2},{p_va}[1]) end "
         f"elseif {O('CLOSURE')} then "
@@ -4366,6 +4314,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {p_setreg}({p_a2}+3,{p_iv}) {p_pc}={p_b2}+1 end "
         f"elseif {O('TFOR_CALL')} then "
         f"local {p_itf}={p_getreg}({p_a2}) local {p_stt}={p_getreg}({p_a2}+1) local {p_ctl}={p_getreg}({p_a2}+2) "
+        f"if type({p_itf})~='function' then local {p_x}=getmetatable({p_itf}) if type({p_x})=='table' and type({p_x}.__iter)=='function' then {p_itf},{p_stt},{p_ctl}={p_x}.__iter({p_itf}) {p_setreg}({p_a2},{p_itf}) {p_setreg}({p_a2}+1,{p_stt}) {p_setreg}({p_a2}+2,{p_ctl}) end end "
         f"if {p_c2}==1 then local {p_r1}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
         f"elseif {p_c2}==2 then local {p_r1},{p_r2}={p_itf}({p_stt},{p_ctl}) {p_setreg}({p_a2}+4,{p_r2}) {p_setreg}({p_a2}+3,{p_r1}) {p_setreg}({p_a2}+2,{p_r1}) "
         f"else local {p_res}={pack_v}({p_itf}({p_stt},{p_ctl})) "

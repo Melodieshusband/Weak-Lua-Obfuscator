@@ -116,11 +116,8 @@ class Obfuscator:
         c_bad = gen_name()
         lines.append(f"local {ls_var}={loader_expr()} ")
         lines.append(f"if type({ls_var})~='function' then error('',0) end ")
-        lines.append(f"if (islclosure and islclosure({ls_var})) or (is_synapse_function and is_synapse_function({ls_var})) then error('',0) end ")
         lines.append(f"local {c_ok},{c_fn}=pcall({ls_var},'return {canary}') ")
         lines.append(f"if not {c_ok} or type({c_fn})~='function' or {c_fn}()~={canary} then error('',0) end ")
-        lines.append(f"local _,{c_bad}=pcall({ls_var},'return (') ")
-        lines.append(f"if {c_bad}~=nil then error('',0) end ")
         lines.append(f"local {buf_var}='' ")
 
         for enc, cid, csalt in encoded_chunks:
@@ -162,7 +159,6 @@ class Obfuscator:
         lines = []
         lines.append(f"local {ls_v}={loader_expr()} ")
         lines.append(f"if type({ls_v})~='function' then error('',0) end ")
-        lines.append(f"if (islclosure and islclosure({ls_v})) or (is_synapse_function and is_synapse_function({ls_v})) then error('',0) end ")
         lines.append(
             f"local {env_v}=setmetatable({{}},{{__index=(getfenv and getfenv(0)) or _ENV or {{}}}}) "
         )
@@ -385,10 +381,40 @@ class Obfuscator:
             at_binding = None
 
         at_meta = {}
-        anti_tamper = at_decl + build_anti_tamper(
-            self.seeds, rng, self.var_k, self.encode, detect_var=detect_var,
-            level=anti_tamper_level, version=at_version, target=at_target, out_vars=at_binding, at_meta=at_meta,
-        )
+        anti_tamper = None
+        if use_vm and anti_tamper_level != "none":
+            at_k_param = gen_name()
+            at_det_param = gen_name()
+            at_in_binding = (gen_name(), gen_name()) if use_v3_binding else None
+            at_meta_vm = {}
+            at_raw = build_anti_tamper(
+                self.seeds, rng, at_k_param, self.encode, detect_var=at_det_param,
+                level=anti_tamper_level, version=at_version, target=at_target, out_vars=at_in_binding, at_meta=at_meta_vm, in_vm=True,
+            )
+            if at_raw:
+                if use_v3_binding:
+                    at_src = f"local {at_k_param}=... local {at_det_param}=false local {at_in_binding[0]},{at_in_binding[1]}=0,0 {at_raw} return {at_in_binding[0]},{at_in_binding[1]},{at_det_param}"
+                else:
+                    at_src = f"local {at_k_param}=... local {at_det_param}=false {at_raw} return {at_det_param}"
+                at_bc_res = try_compile_vm(at_src, rng=rng, target=at_target, cff_mode=cff_mode)
+                if at_bc_res is not None:
+                    at_bc, at_opmap, at_fmt = at_bc_res
+                    at_data_expr = self.build_vm_data_expr(at_bc, prims, at_binding=None, at_meta=None)
+                    at_encode_fn = bytecode_to_lua if at_fmt == "mltn" else bytecode_to_lua_legacy
+                    at_payload = at_encode_fn(at_bc, rng, gen_name, at_opmap, data_expr=at_data_expr, detect_var=detect_var, key_expr=prims.get("key"), target=at_target)
+                    at_det_res = gen_name()
+                    at_meta = at_meta_vm
+                    if use_v3_binding:
+                        anti_tamper = f"{at_decl}local {at_det_res}=false {at_out1_v},{at_out2_v},{at_det_res}=(function(...) {at_payload} end)({self.var_k}) if {at_det_res} then {detect_var}=true error('',0) end "
+                    else:
+                        anti_tamper = f"local {at_det_res}=(function(...) {at_payload} end)({self.var_k}) if {at_det_res} then {detect_var}=true error('',0) end "
+
+        if anti_tamper is None:
+            at_meta = {}
+            anti_tamper = at_decl + build_anti_tamper(
+                self.seeds, rng, self.var_k, self.encode, detect_var=detect_var,
+                level=anti_tamper_level, version=at_version, target=at_target, out_vars=at_binding, at_meta=at_meta,
+            )
 
         sm_var = gen_name()
         sid1 = rng.randint(1000000,   5000000)

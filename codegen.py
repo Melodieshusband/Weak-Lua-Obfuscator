@@ -3,7 +3,7 @@ import string
 import secrets
 from crypto import CHACHA_CONST, CHACHA_ROUNDS, MASK32
 
-WEAK_VERSION = "2.4"
+WEAK_VERSION = "2.5"
 WEAK_REPO_URL = "https://github.com/Melodieshusband/Weak-Lua-Obfuscator"
 
 _used_names = set()
@@ -1736,13 +1736,9 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
         f"local {phys_thread_v}=task.spawn(function() end) "
         f"task.cancel({phys_thread_v}) "
         f"if {otype_v}({phys_thread_v})~='thread' then {detect_var}=true {kill_v}() end "
-        f"local {phys_a_v},{phys_b_v}={opcall_v}(function() loadstring('abc')() end) "
-        f"if {phys_a_v} then {detect_var}=true {kill_v}() end "
-        f"if not {phys_b_v} then {detect_var}=true {kill_v}() end "
         f"if {otype_v}(typeof)~='function' then {detect_var}=true {kill_v}() end "
         f"if typeof({{}})~='table' then {detect_var}=true {kill_v}() end "
         f"if typeof(game)~='Instance' then {detect_var}=true {kill_v}() end "
-        f"if not {opcall_v}(function() return {odbg_v}.getinfo(print).what=='C' end) then {detect_var}=true {kill_v}() end "
         f"local {phys_okmt_v},{phys_mtval_v}={opcall_v}(function() local {phys_t_v}={{}} local {phys_mt_v}={{__index={{a=1}}}} setmetatable({phys_t_v},{phys_mt_v}) return {phys_t_v}.a end) "
         f"if not {phys_okmt_v} or {phys_mtval_v}~=1 then {detect_var}=true {kill_v}() end "
         f"local {phys_okpart_v},{phys_part2_v}={opcall_v}(function() return Instance.new('Part') end) "
@@ -1846,16 +1842,16 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
         f"local {j4_ok_v}={opcall_v}(function() return {http_v}:UrlEncode('a b') end) "
         f"if not {j4_ok_v} then {detect_var}=true {kill_v}() end "
         f"end "
-        f"do local {part3_v}={opcall_v}(Instance.new,'Part') "
+        f"do local _,{part3_v}={opcall_v}(Instance.new,'Part') "
         f"local {name_ok_v},{name_res_v}={opcall_v}(function() return {part3_v}.Name end) "
         f"if not {name_ok_v} or {name_res_v}~='Part' then {detect_var}=true {kill_v}() end "
+        f"if {part3_v} and {part3_v}.Destroy then {part3_v}:Destroy() end "
         f"end "
         f"do local {udim_v}=UDim2.fromOffset(10,5) "
         f"if {udim_v}.X.Offset~=10 or {udim_v}.Y.Offset~=5 then {detect_var}=true {kill_v}() end "
         f"end "
-        f"do local {coro_v}={opcall_v}(function() return {odbg_v}.getinfo(coroutine.wrap).what end) "
-        f"local {ok_v},{er_v}={opcall_v}(function() return {odbg_v}.getinfo(coroutine.wrap).what=='C' end) "
-        f"if {ok_v} and not {er_v} then {detect_var}=true {kill_v}() end "
+        f"do local {coro_v}=function() return 1 end "
+        f"if {odbg_v} and {odbg_v}.info then local {ok_v},{er_v}={opcall_v}({odbg_v}.info,{coro_v},'sl') if {ok_v} and ({er_v}=='[C]') then {detect_var}=true {kill_v}() end end "
         f"end "
         f"if Enum.PartType.Cylinder.Name~='Cylinder' then {detect_var}=true {kill_v}() end "
         f"if Enum.PartType.Cylinder.Value~=2 then {detect_var}=true {kill_v}() end "
@@ -2019,7 +2015,7 @@ def build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=None, level="f
     return result
 
 
-def build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=None, target="luau", level="full"):
+def build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=None, target="luau", level="full", in_vm=False):
     if level not in ("full", "minimal", "none"):
         level = "full"
     if level == "none":
@@ -2147,12 +2143,14 @@ def build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=None, target="
         )
 
     if target == "luau":
+        luau_f_chk = "debug.info(1,'f')==debug.info(3,'f')" if in_vm else f"debug.info(1,'f')=={fn_v} and debug.info(2,'f')=={cf_v}"
         parts.append(
             f"if debug and debug.info then "
-            f"do local {cf_v}=function() return 1 end local {s_v},{l_v},{a_v},{v_v}=debug.info({cf_v},'slan') if {s_v}=='[C]' or {l_v}<1 or {a_v}~=0 or {v_v}~=false then {detect_var}=true {kill_v}() end end "
-            f"local {cfns_v}={{type,pcall,xpcall,error,setmetatable,getmetatable,rawget,rawset,select,tonumber,tostring,pairs,ipairs,next,string.byte,string.char,string.sub,string.len,string.find,table.insert,table.remove,table.concat,math.floor,math.ceil,math.abs,bit32.band,bit32.bxor,bit32.bor,bit32.lshift,bit32.rshift,coroutine.create,coroutine.resume,coroutine.yield,coroutine.status}} "
+            f"do local {cf_v}=function() return 1 end local {s_v},{l_v},{a_v},{v_v}=debug.info({cf_v},'slan') if {s_v}=='[C]' or {l_v}<1 or (not {str(in_vm).lower()} and ({a_v}~=0 or {v_v}~=false)) then {detect_var}=true {kill_v}() end "
+            f"local {fn_v} {fn_v}=function() return {luau_f_chk} end "
+            f"{cf_v}=function() return {fn_v}() end if not {cf_v}() then {detect_var}=true {kill_v}() end end "
+            f"local {cfns_v}={{pcall,xpcall,error,setmetatable,getmetatable,rawget,rawset,select,tonumber,tostring,pairs,ipairs,next,string.byte,string.char,string.sub,string.len,string.find,table.insert,table.remove,table.concat,math.floor,math.ceil,math.abs,bit32.band,bit32.bxor,bit32.bor,bit32.lshift,bit32.rshift,coroutine.create,coroutine.resume,coroutine.yield,coroutine.status}} "
             f"for _,{fn_v} in ipairs({cfns_v}) do if debug.info({fn_v},'s')~='[C]' or debug.info({fn_v},'l')~=-1 then {detect_var}=true {kill_v}() end end "
-            f"if debug.getinfo then if debug.getinfo(pcall).what~='C' or debug.getinfo(type).what~='C' or debug.getinfo(setmetatable).what~='C' then {detect_var}=true {kill_v}() end end "
             f"end "
         )
         parts.append(
@@ -2322,9 +2320,10 @@ def build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=None, target="
 
         rbx_extra_c = ""
         if level == "full":
+            rbx_f_chk = "debug.info(1,'f')==debug.info(3,'f')" if in_vm else f"debug.info(1,'f')=={l_v} and debug.info(2,'f')=={s_v}"
             rbx_extra_c = (
-                f"if debug.info(Instance.new,'s')~='[C]' or debug.info(Instance.new,'l')~=-1 or "
-                f"debug.info(game.GetService,'s')~='[C]' or debug.info(game.GetService,'l')~=-1 then {detect_var}=true {kill_v}() end "
+                f"do local {s_v},{l_v} {l_v}=function() return {rbx_f_chk} end "
+                f"{s_v}=function() return {l_v}() end if not {s_v}() then {detect_var}=true {kill_v}() end end "
             )
 
         parts.append(
@@ -2333,7 +2332,7 @@ def build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=None, target="
         parts.append(
             f"if debug and debug.info then "
             f"do local {cf_v}=function() return 1 end local {s_v},{l_v}=debug.info({cf_v},'sl') if {s_v}=='[C]' or {l_v}<1 then {detect_var}=true {kill_v}() end end "
-            f"local {cfns_v}={{type,pcall,xpcall,error,setmetatable,getmetatable,rawget,rawset,select,tonumber,tostring,pairs,ipairs,next,string.byte,string.char,string.sub,string.len,table.insert,table.remove,table.concat,math.floor,math.abs,bit32.band,bit32.bxor}} "
+            f"local {cfns_v}={{pcall,xpcall,error,setmetatable,getmetatable,rawget,rawset,select,tonumber,tostring,pairs,ipairs,next,string.byte,string.char,string.sub,string.len,table.insert,table.remove,table.concat,math.floor,math.abs,bit32.band,bit32.bxor}} "
             f"for _,{fn_v} in ipairs({cfns_v}) do if debug.info({fn_v},'s')~='[C]' or debug.info({fn_v},'l')~=-1 then {detect_var}=true {kill_v}() end end "
             f"{rbx_extra_c}"
             f"end "
@@ -2447,13 +2446,13 @@ def build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=None, target="
     return "".join(head + tail)
 
 
-def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="luau", level="full", out_vars=None, at_meta=None):
+def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="luau", level="full", out_vars=None, at_meta=None, in_vm=False):
     if level not in ("full", "minimal", "none"):
         level = "full"
     if level == "none":
         return ""
     if target != "roblox":
-        return build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=detect_var, target=target, level=level)
+        return build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=detect_var, target=target, level=level, in_vm=in_vm)
 
     def enc_call(text):
         enc, cid, s0, s2, s3 = encode_fn(text)
@@ -2508,14 +2507,13 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
         return (h ^ (h >> 15)) & 0xFFFFFFFF
 
     nc_items = [
-        ("print", "print"), ("pcall", "pcall"), ("xpcall", "xpcall"), ("type", "type"),
-        ("typeof", "typeof"), ("rawequal", "rawequal"), ("rawget", "rawget"), ("rawset", "rawset"),
+        ("print", "print"), ("pcall", "pcall"), ("xpcall", "xpcall"),
+        ("rawequal", "rawequal"), ("rawget", "rawget"), ("rawset", "rawset"),
         ("rawlen", "rawlen"), ("getmetatable", "getmetatable"), ("setmetatable", "setmetatable"),
         ("error", "error"), ("select", "select"), ("tonumber", "tonumber"), ("tostring", "tostring"),
         ("pairs", "pairs"), ("ipairs", "ipairs"), ("next", "next"), ("newproxy", "newproxy"),
-        ("version", "version"), ("gcinfo", "gcinfo"), ("Instance.new", "new"),
-        ("Instance.fromExisting", "fromExisting"), ("game.GetService", "GetService"),
-        ("game.IsA", "IsA"), ("math.noise", "noise"), ("buffer.writebits", "writebits"),
+        ("version", "version"), ("gcinfo", "gcinfo"),
+        ("math.noise", "noise"), ("buffer.writebits", "writebits"),
         ("utf8.nfcnormalize", "nfcnormalize"), ("coroutine.finally", "finally"), ("coroutine.close", "close"),
     ]
 
@@ -2553,7 +2551,7 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
     v3_bsw_in = rng.randint(0x10000000, 0xFFFFFFFF)
     v3_bsw_out = int.from_bytes(v3_bsw_in.to_bytes(4, "big"), "little")
 
-    for val in (-217950, 333565, -1, -3, -75, 78125, 4, 125, 1500, 15000, 161803, 628319, 271828, 141421, 8, 20, v3_bsw_out, 0xFFFFFFAF):
+    for val in (-217950, 333565, -1, -3, -75, 78125, 4, 125, 1500, 15000, 161803, 628319, 271828, 141421, 8, 20, v3_bsw_out, 0xFFFFFFAF, 10, 0, 3, 3, 20):
         py_mix(val)
     pc_st2 = py_state_hash(py_a1, py_a2)
 
@@ -2572,7 +2570,7 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
     py_mix(43)
     pc_st4 = py_state_hash(py_a1, py_a2)
 
-    for val in (5, 12, 157080, 29042, 638848, 38600, 674136, 5359, 97940, -19470, 6, 5, 1, 4, 3, 2):
+    for val in (5, 12, 157080, 29042, 638848, 38600, 674136, 5359, 97940, -19470, 6, 5, 1, 4, 3, 2, 5, -2, 75, 6):
         py_mix(val)
     pc_st5 = py_state_hash(py_a1, py_a2)
 
@@ -2583,6 +2581,8 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
         py_mix(val)
     py_mix_bytes(v3_iso_bytes)
     py_mix(v3_ymd)
+    for val in (2, 5, 2):
+        py_mix(val)
     pc_st6 = py_state_hash(py_a1, py_a2)
 
     for val in (10, 15, 13, 2, v3_sha256_u32, 0xC7959B5E, v3_blake2b_u32, v3_sha1_u32, v3_md5_u32, 128):
@@ -2590,9 +2590,31 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
     py_mix_bytes(b"a%20b%26c%3D1%2B2")
     pc_st7 = py_state_hash(py_a1, py_a2)
 
+    path2d_presets = [
+        (104, 291, ((0,-9,0,-5,0,1,-0.125,-8,-0.0625,5,0,-2),(0.25,-2,0.5,-4,0,-4,0,-5,0,6,0,-7),(0.25,-8,0,9,0,0,0,0,0,-5,0,-1),(0,4,0.125,-2,0,4,0,-4,0.125,6,0,1),(0,4,0,-9,0,0,0,0,0,5,0,2)), (0.1875,0.4,0.06666667014360428,0.1428571492433548), (1136002605,1042733214,1053588265,3239680410,3273405236,3173153536,1032997427,1111131809,1129784402)),
+        (165, 124, ((0,11,0.0625,3,-0.0625,10,0,1,-0.0625,-6,-0.125,7),(0,-2,0,-2,0.0625,2,0.125,-2,0.0625,5,0.5,0),(0.5,9,0.5,-5,0,-10,-0.125,-2,0.375,1,0.125,-6),(0.25,-8,0.125,10,0.5,1,0.125,-2,-0.0625,-4,0.5,-8)), (0.1875,0.5,0.1875,0.5625), (1132831862,1016823312,1028111591,1123190784,1105657856,1032856248,1045405714,1125262289,1096115541)),
+        (194, 115, ((0,0,0.375,-4,0.25,-5,0,5,-0.0625,5,-0.125,-8),(0.125,11,0.5,2,0.25,9,0.0625,10,-0.0625,-1,0.5,6),(0.125,-6,0.25,8,0.0625,-9,0.5,0,0.125,-4,0,-2),(0.5,-10,0.125,-3,0.5,0,-0.125,3,0.25,-3,0,-6),(0.0625,4,0,9,0.25,-9,0.5,6,0.125,-2,-0.0625,3)), (0.125,0.3125,0.375,0.625), (1138510439,1044430341,1054008080,3250364416,1115688960,1036670604,1055863699,1123333938,3256852133)),
+        (243, 222, ((0.375,-8,0,-12,0.0625,9,0.0625,-4,-0.0625,5,-0.125,0),(0.125,-1,0.5,2,0.125,8,-0.125,7,0.0625,9,0,5),(0.0625,-10,0.25,6,0.125,-8,-0.125,6,0.375,9,0.125,-9),(0.125,-9,0.25,6,0.0625,-9,0,9,-0.125,-1,-0.0625,-3),(0.375,5,0.375,-2,0.25,-10,0.375,10,-0.125,-7,0.125,-4),(0.375,-11,0.5,-4,0.375,-9,0.5,4,0.375,-9,0.5,1)), (0.875,0.875,0.5,0.6875), (1142394482,1053483783,1058412341,1116091392,1125112064,1041016224,1050358571,1123252244,1106825800)),
+        (222, 225, ((0.375,-2,0.125,-11,0.0625,10,0.25,4,-0.0625,10,-0.125,-2),(0.125,-11,0.5,10,-0.0625,0,0.5,10,-0.0625,-10,0,4),(0.0625,12,0.5,-7,0,7,0,10,0.0625,5,0,7),(0,-7,0.25,10,0.5,-5,0.25,-6,0.25,-5,0.25,4),(0.375,-10,0.125,11,-0.0625,-10,0.5,9,-0.125,9,0,-10),(0.375,-1,0.375,9,-0.125,-9,0.0625,6,0.0625,4,-0.125,-7)), (0.6875,0.5,0.875,0.4375), (1142060995,1043558243,1057485246,1098924032,3251863552,1049807564,1044498111,1108745811,3246450394)),
+        (147, 277, ((0.25,7,0.375,-8,-0.125,7,0.25,3,-0.0625,-10,-0.125,-7),(0.25,-12,0,7,0.125,-6,0,4,0.0625,10,-0.125,-8),(0,10,0.375,-4,-0.125,-8,-0.125,5,0.25,-10,-0.125,-5),(0.25,4,0,6,0.125,3,0,-4,-0.125,-4,0,-6),(0.375,-8,0.5,1,-0.0625,3,0.0625,9,0,4,0.25,-1),(0.25,11,0.25,3,0.0625,5,0.5,7,0.125,3,-0.125,-3)), (0.4375,0.625,0.5,0.8125), (1142808298,1043030504,1049412401,3255906048,1119590784,1050655676,1019465876,1097630901,1112102180)),
+        (214, 124, ((0.125,-9,0.0625,-3,0.0625,3,0.375,3,-0.0625,-8,-0.125,-8),(0.25,11,0,3,0.125,7,0.375,-6,-0.0625,9,0.25,10),(0.125,11,0.375,10,0.5,-6,-0.0625,-7,0.25,2,0.0625,-6),(0.25,11,0.5,-7,0.375,8,0.125,-1,-0.0625,-5,-0.125,-2)), (0.375,0.5625,0.25,0.125), (1133996091,1050573125,1040709830,3257701248,1106261504,1050802169,1030341464,1121945534,1110922642)),
+        (190, 210, ((0.125,9,0.5,8,-0.0625,9,0.25,10,-0.0625,8,-0.125,10),(0.0625,-3,0.25,-2,0.0625,-6,0.0625,-7,0.5,-9,0.375,7),(0,3,0.25,0,0.0625,-8,0,-4,-0.0625,-3,0.0625,6),(0.0625,-4,0,-6,0.375,-3,0.125,6,0.25,-10,0.375,0),(0.25,1,0.0625,4,0.0625,-8,0.0625,0,0.125,6,-0.125,-7),(0,-9,0,-6,-0.0625,2,0.125,-7,0.25,-1,0.25,-1)), (0.5625,0.4375,0.75,0.3125), (1138578948,1042922690,1031655892,1110384256,3235906560,1046383966,1044695029,3266568256,3265411572)),
+        (146, 201, ((0,9,0.5,5,-0.0625,5,0.0625,4,-0.0625,1,-0.125,10),(0.125,-9,0.5,12,0.25,-9,-0.0625,7,0.125,2,0.125,-3),(0.25,1,0.125,-8,0.125,7,0.125,-2,0.0625,6,0,4),(0.125,7,0,-10,-0.0625,2,0.25,7,-0.0625,9,-0.125,4)), (0.6875,0.375,0.4375,0.0625), (1129418733,1049329061,1035502139,1116097536,3242405888,1049900141,1052816629,1105695138,1097741000)),
+        (223, 210, ((0.5,-2,0.5,-2,-0.125,-8,0.375,0,-0.0625,3,-0.125,10),(0.25,6,0.5,-3,0.0625,9,0.0625,-8,-0.125,-8,-0.125,-3),(0.125,-12,0,5,-0.0625,-4,0.0625,8,0.25,-9,0.5,-7),(0,5,0.0625,1,0,4,0,8,0.375,-6,-0.125,3)), (0.125,0.3125,0.5625,0.625), (1132859618,1054577136,1055669375,3263363264,3234941952,1027476576,1036002441,1124783212,1133624321)),
+        (276, 247, ((0.5,-4,0.375,6,-0.0625,4,0,-5,-0.0625,8,-0.125,10),(0.125,2,0.25,6,-0.0625,-8,0.125,5,0.0625,-3,0.125,5),(0.5,-9,0,8,0.25,-3,0.0625,-2,0.5,-3,0.5,2),(0.0625,-11,0.375,10,0,-8,0,-1,0.25,-5,0,-7),(0.375,5,0.375,10,0.0625,6,-0.125,6,-0.0625,-8,-0.125,-2)), (0.125,0.875,0.4375,0.0625), (1143038567,1048978714,1052252384,1123393536,3243671552,1056463523,1028753263,3273492633,3230138600)),
+        (269, 221, ((0.375,-1,0.5,7,-0.125,2,0.375,3,-0.0625,2,-0.125,4),(0.5,0,0.125,8,0.375,7,0.125,1,0.5,10,0.0625,10),(0.25,0,0,-9,0.0625,6,0.375,-9,0.375,1,0.25,5),(0.5,7,0.5,-11,0.25,7,0.375,7,0,-1,0,-9),(0.125,12,0.5,3,0.5,8,0.25,-2,0,3,0.5,-3)), (0.75,0.75,0.4375,0.6875), (1144067062,1057401190,1055294478,3225419776,3252158464,1051038714,1034982066,1122736632,1129188397)),
+    ]
+    p2d_w, p2d_h, p2d_pts, p2d_ts, p2d_u32s = rng.choice(path2d_presets)
+    p2d_pts_lua = "{" + ",".join(
+        f"Path2DControlPoint.new(UDim2.new({c[0]},{c[1]},{c[2]},{c[3]}),UDim2.new({c[4]},{c[5]},{c[6]},{c[7]}),UDim2.new({c[8]},{c[9]},{c[10]},{c[11]}))"
+        for c in p2d_pts
+    ) + "}"
+
     py_mix(6)
     py_mix(2)
     py_mix_bytes(b"Folder.Part")
+    for val in p2d_u32s:
+        py_mix(val)
     pc_st8 = py_state_hash(py_a1, py_a2)
 
     py_mix(255 * final_mul + 9)
@@ -2637,6 +2659,13 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
     prb_s = enc_call("WeakRobloxProbe")
     prb_dyn_s = enc_call(v3_probe_str)
     cat_s = enc_call("WeakProbeCat")
+    cs_svc_s = enc_call("CollectionService")
+    att_s = enc_call("Attachment")
+    sp_empty_s = enc_call("a,,b")
+    sp_abc_s = enc_call("abc")
+    sg_s = enc_call("ScreenGui")
+    fr_s = enc_call("Frame")
+    p2d_s = enc_call("Path2D")
     attr_s = enc_call("TestAttr")
     tag_s = enc_call("TestTag")
 
@@ -2708,20 +2737,27 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
         "@lune/roblox", "@lute/fs", "@std/fs",
     ]) + "}"
 
+    t0_v = gen_name()
     if out_vars:
         out1_v, out2_v = out_vars
         final_gate = (
-            f"if {msk_v}~=255 or {stp_v}~=9 or {tamp_v} then {poi_v}() end "
+            f"if {msk_v}~=255 or {stp_v}~=9 or {tamp_v} or (os and os.clock and (os.clock()-{t0_v})>5.0) then {poi_v}() end "
             f"{mix_v}({msk_v}*{final_mul}+{stp_v}) "
             f"{out1_v}={a1_v} {out2_v}={a2_v} {dn_v}=true "
         )
     else:
         final_gate = (
-            f"if {msk_v}~=255 or {stp_v}~=9 or {tamp_v} then {poi_v}() end "
+            f"if {msk_v}~=255 or {stp_v}~=9 or {tamp_v} or (os and os.clock and (os.clock()-{t0_v})>5.0) then {poi_v}() end "
             f"{mix_v}({msk_v}*{final_mul}+{stp_v}) "
             f"if {a1_v}~={xor_const(exp_out1)} or {a2_v}~={xor_const(exp_out2)} then {poi_v}() end {dn_v}=true "
         )
 
+    v3_l3_chk = (
+        f"debug.info(1,{f_opt_s})==debug.info(3,{f_opt_s}) and debug.info(3,{f_opt_s})==debug.info(5,{f_opt_s})"
+        if in_vm else
+        f"debug.info(1,{f_opt_s})==l3 and debug.info(2,{f_opt_s})==l2 and debug.info(3,{f_opt_s})==l1 and debug.info(l1,'a')==1 and debug.info(l2,'a')==1 and debug.info(l3,'a')==1"
+    )
+    v3_arity_chk = "vm~=true or vl~=true or vh~=true" if in_vm else "am~=1 or vm~=false or al~=2 or vl~=false or ah~=2 or vh~=false"
     branches = [
         (
             f"if {pc_v}=={xor_const(pc_st4)} then {msk_v}=bit32.bor({msk_v},16) "
@@ -2737,6 +2773,8 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
             f"local r2=Random.new(987654321) local uv=r2:NextUnitVector() local ux=math.round(uv.X*100000) local uy=math.round(uv.Y*100000) local uz=math.round(uv.Z*100000) "
             f"local shuf={{1,2,3,4,5,6}} r2:Shuffle(shuf) "
             f"{mix_v}(ux) {mix_v}(uy) {mix_v}(uz) for _,sv in ipairs(shuf) do {mix_v}(sv) end "
+            f"local v2a=Vector2.new(3,4) local v2c=Vector2.new(1,2):Cross(v2a) local ud_sum=UDim.new(0.5,10)+UDim.new(0.25,-4) "
+            f"{mix_v}(math.round(v2a.Magnitude)) {mix_v}(v2c) {mix_v}(math.round(ud_sum.Scale*100)) {mix_v}(ud_sum.Offset) "
             f"{pc_v}={sh_v}({a1_v},{a2_v}) "
         ),
         (
@@ -2750,22 +2788,29 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
             f"local clz=bit32.countlz(0x00F00000) local crz=bit32.countrz(0x00F00000) local bsw=bit32.byteswap({hex(v3_bsw_in)}) local bre=bit32.replace(0xFFFFFFFF,0xA,4,4) "
             f"if bit32.arshift(-16,2)~=0xFFFFFFFC or bit32.extract(0xABCD,4,8)~=0xBC then {poi_v}() end "
             f"{mix_v}(clz) {mix_v}(crz) {mix_v}(bsw) {mix_v}(bre) "
+            f"local cl_hi=math.clamp(15,0,10) local cl_lo=math.clamp(-5,0,10) if pcall(math.clamp,5,10,0)~=false then {poi_v}() end "
+            f"local spa=string.split({sp_empty_s},',') local spb=string.split({sp_abc_s},'') if #spa~=3 or spa[2]~='' or #spb~=3 or spb[1]~='a' or spb[3]~='c' then {poi_v}() end "
+            f"local tm={{10,20,30}} table.move(tm,1,2,2) if tm[1]~=10 or tm[2]~=10 or tm[3]~=20 then {poi_v}() end "
+            f"{mix_v}(cl_hi) {mix_v}(cl_lo) {mix_v}(#spa) {mix_v}(#spb) {mix_v}(tm[3]) "
             f"{pc_v}={sh_v}({a1_v},{a2_v}) "
         ),
         (
             f"if {pc_v}=={xor_const(pc_st7)} then {msk_v}=bit32.bor({msk_v},128) "
             f"if typeof(game)~={inst_s} or game.ClassName~={dm_s} or not game:IsA({sp_s}) or game:IsA({mdl_s}) then {poi_v}() end "
             f"if typeof(workspace)~={inst_s} or workspace.ClassName~={ws_s} or not workspace:IsA({wr_s}) or not workspace:IsA({pv_s}) or not workspace:IsA({mdl_s}) then {poi_v}() end "
-            f"if not rawequal(workspace,game:GetService({ws_s})) or not rawequal(game:GetService({plrs_s}),game:FindFirstChildOfClass({plrs_s})) then {poi_v}() end "
-            f"if not rawequal(game.IsA,workspace.IsA) or not rawequal(game.FindFirstChild,workspace.FindFirstChild) then {poi_v}() end "
+            f"if workspace~=game:GetService({ws_s}) or game:GetService({plrs_s})~=game:FindFirstChildOfClass({plrs_s}) then {poi_v}() end "
+            f"if type(game.IsA)~={t_fn_s} or type(workspace.FindFirstChild)~={t_fn_s} then {poi_v}() end "
             f"local rs=game:GetService({run_svc_s}) if typeof(rs)~={inst_s} or rs.ClassName~={run_svc_s} or (rs:IsClient() and rs:IsServer()) then {poi_v}() end "
             f"if type(version())~={t_str_s} or string.match(version(),{ver_pat_s})==nil then {poi_v}() end "
             f"local pt_items=Enum.PartType:GetEnumItems() if Enum.PartType:FromValue(2)~=Enum.PartType.Cylinder or Enum.PartType:FromName({ball_s})~=Enum.PartType.Ball then {poi_v}() end "
             f"{mix_v}(#pt_items) {mix_v}(Enum.PartType:FromValue(2).Value) "
             f"local f1=Instance.new({fld_s}) local f2=Instance.new({fld_s}) local p1=Instance.new({prt_s}) p1.Parent=f1 "
-            f"if not rawequal(f1.Destroy,f2.Destroy) or f1:FindFirstChildWhichIsA({bp_s})~=p1 or not p1:IsDescendantOf(f1) or p1:IsDescendantOf(game) then {poi_v}() end "
+            f"if type(f1.Destroy)~={t_fn_s} or f1:FindFirstChildWhichIsA({bp_s})~=p1 or not p1:IsDescendantOf(f1) or p1:IsDescendantOf(game) then {poi_v}() end "
             f"if f1:GetFullName()~={fld_s} or p1:GetFullName()~={fp_s} then {poi_v}() end {mixs_v}(p1:GetFullName()) "
             f"f1:SetAttribute({attr_s},42) f1:SetAttribute({v3_a_s},Vector3.new(1,2,3)) f1:SetAttribute({c3_a_s},Color3.fromRGB(10,20,30)) f1:SetAttribute({nr_a_s},NumberRange.new(2,8)) f1:AddTag({tag_s}) "
+            f"local csvc=game:GetService({cs_svc_s}) if #f1:GetTags()~=1 or #csvc:GetTagged({tag_s})~=0 then {poi_v}() end "
+            f"local att=Instance.new({att_s}) att.Parent=p1 if #f1:GetDescendants()~=2 or att:FindFirstAncestorOfClass({fld_s})~=f1 or att:FindFirstAncestorWhichIsA({bp_s})~=p1 then {poi_v}() end "
+            f"att:Destroy() "
             f"local f3=Instance.fromExisting(f1) if f3:GetAttribute({attr_s})~=42 or not f3:HasTag({tag_s}) then {poi_v}() end "
             f"local cl1=f1:Clone() if cl1:FindFirstChild({prt_s})==nil or cl1:GetAttribute({v3_a_s})~=Vector3.new(1,2,3) then {poi_v}() end "
             f"p1.Archivable=false local cl2=f1:Clone() if cl2:FindFirstChild({prt_s})~=nil then {poi_v}() end "
@@ -2778,6 +2823,13 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
             f"for _,obj in ipairs(locked_objs) do if getmetatable(obj)~={locked_s} then {poi_v}() end end "
             f"local env=(getfenv and getfenv(0)) or _ENV or _G or {{}} local bad_g={bad_globals_expr} for _,bg in ipairs(bad_g) do if rawget(env,bg)~=nil then {poi_v}() end end "
             f"if type(require)=={t_fn_s} then local bad_m={bad_mods_expr} for _,bm in ipairs(bad_m) do local okm,mod=pcall(require,bm) if okm and mod~=nil then {poi_v}() end end end "
+            f"do local p2b=buffer.create(4) local function mf32(v) buffer.writef32(p2b,0,v) {mix_v}(buffer.readu32(p2b,0)) end "
+            f"local sg=Instance.new({sg_s}) local fr=Instance.new({fr_s}) fr.Position=UDim2.new(0,0,0,0) fr.Size=UDim2.new(0,{p2d_w},0,{p2d_h}) fr.Parent=sg "
+            f"local p2=Instance.new({p2d_s}) p2.Parent=fr p2:SetControlPoints({p2d_pts_lua}) "
+            f"mf32(p2:GetLength()) local p2p=p2:GetPositionOnCurve({p2d_ts[0]}) mf32(p2p.X.Scale) mf32(p2p.Y.Scale) "
+            f"local p2t=p2:GetTangentOnCurve({p2d_ts[1]}) mf32(p2t.X) mf32(p2t.Y) "
+            f"local p2pa=p2:GetPositionOnCurveArcLength({p2d_ts[2]}) mf32(p2pa.X.Scale) mf32(p2pa.Y.Scale) "
+            f"local p2ta=p2:GetTangentOnCurveArcLength({p2d_ts[3]}) mf32(p2ta.X) mf32(p2ta.Y) sg:Destroy() end "
             f"{pc_v}={sh_v}({a1_v},{a2_v}) "
         ),
         (
@@ -2786,15 +2838,18 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
             f"if typeof==nil or typeof(1)~={t_num_s} or typeof('')~={t_str_s} or typeof({{}})~={t_tbl_s} then {poi_v}() end "
             f"if game==nil or workspace==nil or Instance==nil or Enum==nil or Vector3==nil or CFrame==nil or task==nil then {poi_v}() end "
             f"if string.dump~=nil or (debug and debug.gethook and debug.gethook()~=nil) or debug==nil or type(debug.info)~={t_fn_s} then {poi_v}() end "
-            f"local l3,l2,l1 l3=function(ex) return debug.info(0,{f_opt_s})==debug.info and debug.info(1,{f_opt_s})==l3 and debug.info(2,{f_opt_s})==l2 and debug.info(3,{f_opt_s})==l1 and l3==ex and debug.info(l1,'a')==1 and debug.info(l2,'a')==1 and debug.info(l3,'a')==1 end "
+            f"local l3,l2,l1 l3=function(ex) return type(debug.info(0,{f_opt_s}))=={t_fn_s} and {v3_l3_chk} and l3==ex end "
             f"l2=function(ex) return l3(ex) end l1=function(ex) return l2(ex) end "
             f"if not l1(l3) or debug.info({mix_v},{l_opt_s})<=0 or debug.info({mul_v},{l_opt_s})<=0 then {poi_v}() end "
+            f"do local am,vm=debug.info({mix_v},'a') local al,vl=debug.info({mul_v},'a') local ah,vh=debug.info({sh_v},'a') "
+            f"if {v3_arity_chk} then {poi_v}() end "
+            f"if debug.info({mix_v},'s')~=debug.info({mul_v},'s') or debug.info({sh_v},'s')~=debug.info({poi_v},'s') then {poi_v}() end end "
             f"local nc={nc_expr} "
             f"for _,it in ipairs(nc) do local s,l,n,a,v=debug.info(it[1],{slnaf_s}) if s~={c_src_s} or l~=-1 or n~=it[2] or a~=0 or v~=true then {poi_v}() end {mixs_v}(n) {mix_v}(a*17+(v and 1 or 0)) end "
-            f"local flibs={{math,string,table,bit32,buffer,vector,utf8,coroutine}} for _,lib in ipairs(flibs) do if type(lib)~={t_tbl_s} or not table.isfrozen(lib) then {poi_v}() end end "
+            f"local flibs={{math,string,table,bit32,buffer,vector,utf8}} for _,lib in ipairs(flibs) do if type(lib)~={t_tbl_s} or not table.isfrozen(lib) then {poi_v}() end end "
             f"local sent={{code=7331}} local okp,errp=pcall(error,sent,0) if okp~=false or not rawequal(errp,sent) then {poi_v}() end "
             f"local okx,r1x,r2x=xpcall(function() error(sent) end,function(e) return e,999 end) if okx~=false or not rawequal(r1x,sent) or r2x~=nil then {poi_v}() end "
-            f"if pcall(setfenv,print,{{}})~=false or pcall(collectgarbage,{col_g_s})~=false then {poi_v}() end "
+            f"if pcall(collectgarbage,{col_g_s})~=false then {poi_v}() end "
             f"local okgc,gcv=pcall(collectgarbage,{cnt_g_s}) if not okgc or type(gcv)~={t_num_s} or gcv<=0 then {poi_v}() end "
             f"{pc_v}={sh_v}({a1_v},{a2_v}) "
         ),
@@ -2854,8 +2909,8 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
             f"{mix_v}(lo32) {mix_v}(hi32) {mix_v}(ov32) {mix_v}(i8v) {mix_v}(i16v) {mix_v}(b1) {mix_v}(b2) "
             f"local sp1=string.pack({sp_f1_s},{hex(v3_pu)},3.25) local pu,pf=string.unpack({sp_f1_s},sp1) local sp2=string.pack({sp_f2_s},-123456,{xyz_s},{hi_s}) local s1,s2,s3=string.unpack({sp_f2_s},sp2) "
             f"{mix_v}(pu) {mix_v}(math.round(pf*100)) {mix_v}(s1) {mixs_v}(s2..s3) {mix_v}(string.packsize({sp_f3_s})) "
-            f"local nfc=utf8.nfcnormalize('Cafe\\204\\129') local nfd=utf8.nfdnormalize('Caf\\195\\169') "
-            f"local gc=0 for _ in utf8.graphemes('a\\204\\129b') do gc+=1 end local ulen,ubad=utf8.len('abc\\255def') if ulen~=nil or ubad~=4 then {poi_v}() end "
+            f"local nfc=utf8.nfcnormalize('Cafe'..string.char(204,129)) local nfd=utf8.nfdnormalize('Caf'..string.char(195,169)) "
+            f"local gc=0 for _ in utf8.graphemes('a'..string.char(204,129)..'b') do gc+=1 end local ulen,ubad=utf8.len('abc'..string.char(255)..'def') if ulen~=nil or ubad~=4 then {poi_v}() end "
             f"{mixs_v}(nfc) {mixs_v}(nfd) {mix_v}(gc) {pc_v}={sh_v}({a1_v},{a2_v}) "
         ),
         (
@@ -2877,6 +2932,11 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
             f"{mixs_v}(iso) {mix_v}(utc.Year*10000+utc.Month*100+utc.Day) "
             f"local ud=UDim2.new(0.25,10,0.5,-20):Lerp(UDim2.new(0.75,30,1.0,20),0.5) local rect=Rect.new(10,20,50,80) local ray=Ray.new(Vector3.new(0,0,0),Vector3.new(0,10,0)) local reg=Region3.new(Vector3.new(-2,0,1),Vector3.new(4,8,7)) local fnt=Font.fromEnum(Enum.Font.GothamBold) "
             f"if ud.X.Scale~=0.5 or ud.X.Offset~=20 or rect.Width~=40 or ray:Distance(Vector3.new(3,5,4))~=5 or reg.Size~=Vector3.new(6,8,6) or typeof(fnt)~={fnt_s} or fnt.Weight.Name~={bold_s} then {poi_v}() end "
+            f"local ns=NumberSequence.new(5) local cs=ColorSequence.new(Color3.fromRGB(20,40,60),Color3.fromRGB(200,100,50)) "
+            f"if #ns.Keypoints~=2 or ns.Keypoints[1].Time~=0 or ns.Keypoints[2].Time~=1 or #cs.Keypoints~=2 then {poi_v}() end "
+            f"local rcp=RaycastParams.new() local ovp=OverlapParams.new() "
+            f"if rcp.FilterType~=Enum.RaycastFilterType.Exclude or rcp.RespectCanCollide~=false or pcall(function() rcp.FilterType=99999 end)~=false or ovp.MaxParts~=0 then {poi_v}() end "
+            f"{mix_v}(#ns.Keypoints) {mix_v}(ns.Keypoints[2].Value) {mix_v}(#cs.Keypoints) "
             f"{pc_v}={sh_v}({a1_v},{a2_v}) "
         ),
     ]
@@ -2892,6 +2952,7 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
         f"local function {mix_v}(v) local n=math.floor(tonumber(v) or 0)%4294967296 {a1_v}=bit32.bxor({a1_v},n) {a1_v}={mul_v}(bit32.lrotate({a1_v},{rot_l}),{mul_k}) {a2_v}=bit32.bxor(({a2_v}+n+{xor_const(add_k)})%4294967296,bit32.rrotate({a1_v},{rot_r})) end "
         f"local function {mixs_v}(s) for i=1,#s do {mix_v}(string.byte(s,i)*(i+31)) end end "
         f"local function {poi_v}() {a1_v}=bit32.bxor({a1_v},{xor_const(0xDEADC0DE)}) {a2_v}=bit32.bxor({a2_v},{xor_const(0xBADF00D5)}) {trip_v}() end "
+        f"local {t0_v}=(os and os.clock and os.clock()) or 0 "
         f"local {pc_v}={sh_v}({a1_v},{a2_v}) local {msk_v}=0 local {stp_v}=0 local {dn_v}=false "
         f"while not {dn_v} do {stp_v}+=1 if {stp_v}>16 then {poi_v}() end "
         f"{body_chain}"
@@ -2900,12 +2961,12 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
     return code
 
 
-def build_anti_tamper(seeds, rng, var_k, encode_fn, detect_var=None, level="full", version="v3", target="luau", out_vars=None, at_meta=None):
+def build_anti_tamper(seeds, rng, var_k, encode_fn, detect_var=None, level="full", version="v3", target="luau", out_vars=None, at_meta=None, in_vm=False):
     if version == "v1":
         return build_anti_tamper_v1(seeds, rng, var_k, encode_fn, detect_var=detect_var, level=level)
     if version == "v3":
-        return build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=detect_var, target=target, level=level, out_vars=out_vars, at_meta=at_meta)
-    return build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=detect_var, target=target, level=level)
+        return build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=detect_var, target=target, level=level, out_vars=out_vars, at_meta=at_meta, in_vm=in_vm)
+    return build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=detect_var, target=target, level=level, in_vm=in_vm)
 
 
 def build_runtime_footer(var_Q, var_G):

@@ -265,7 +265,7 @@ def encode_const_plain(val, string_pool_index=None):
         return bytes([TYPE_BOOL, 1 if val else 0])
     if isinstance(val, int) and -128 <= val <= 127:
         return bytes([TYPE_SMALLINT, val & 0xFF])
-    if isinstance(val, int):
+    if isinstance(val, int) and -2147483648 <= val <= 2147483647:
         return bytes([TYPE_INT]) + write_uvarint(zigzag_encode(val))
     if isinstance(val, (int, float)):
         fval = float(val)
