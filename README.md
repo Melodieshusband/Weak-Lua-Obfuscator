@@ -6,7 +6,7 @@
 
 A source-level obfuscator written in pure Python — custom bytecode VM, ChaCha20 string encryption, control-flow flattening, and native support across all major Lua runtimes.
 
-![Version](https://img.shields.io/badge/version-2.4-informational)
+![Version](https://img.shields.io/badge/version-2.5-informational)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB?logo=python&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-success)
 ![License](https://img.shields.io/badge/license-MIT-blue)
@@ -52,12 +52,14 @@ The output is written to `input_obf.lua` unless you pass an explicit output path
 ### Usage
 
 ```bash
-python main.py <input.lua> [output.lua] [--vm | --fold] [CFF flag] [anti-tamper flag]
+python main.py <input.lua> [output.lua] [--vm | --fold | --native] [CFF flag] [anti-tamper flag]
 ```
 
 | Example | What it does |
 | --- | --- |
-| `python main.py input.lua` | Default (VM) mode, full anti-tamper |
+| `python main.py input.lua` | Default (VM) mode, max-security checks, full anti-tamper |
+| `python main.py input.lua output.lua --fast-vm` | Fast VM mode (split `nocap` loop, super-opcodes, dynamic macro-ops) |
+| `python main.py input.lua output.lua --native` | Hybrid VM-Vault + Adaptive Native mode (`1.13x` on Prometheus-2) |
 | `python main.py input.lua output.lua --fold` | Explicit fold mode |
 | `python main.py input.lua output.lua --vm` | Explicit VM mode |
 | `python main.py input.lua output.lua --minimal-anti-tamper` | Relaxed anti-tamper for picky executors |
@@ -72,14 +74,21 @@ python main.py <input.lua> [output.lua] [--vm | --fold] [CFF flag] [anti-tamper 
 | Flag | Description |
 | --- | --- |
 | `--vm` | Compile the script to custom bytecode and run it on a per-build interpreter **(default)** |
+| `--fast-vm` | Enable VM speed optimizations (separate `nocap` loop, super-opcodes, dynamic macro synthesis, relaxed per-instruction checks) |
+| `--no-fast-vm` | Force legacy max-security VM checks per instruction **(default)** |
+| `--native` | Hybrid VM-Vault + Adaptive Native AST mode: encrypted `buffer` constant/string vault unpacked inside the VM bootloader, BST CFF on cold blocks, Ghost-Twin guards on hot loops, and `safeenv` preserved |
 | `--fold` | Control-flow flattening + number folding + string encryption, no VM |
 | `--hide-vm-source` | Encrypt the VM dispatch loop (requires loadstring/load) |
+| `--no-hmac` | Disable the HMAC-SHA256 payload integrity check |
 | `--cff-full` | Full state-machine CFF with a dispatch table and indirect jump **(default, VM mode only)** |
 | `--cff-legacy` | Legacy bytecode CFF: basic blocks are shuffled and padded with junk, direct jumps are kept |
 | `--no-cff` | Disable bytecode-level CFF entirely (VM mode only) |
 | `--full-anti-tamper` | All checks enabled **(default)** |
 | `--minimal-anti-tamper` | Drops checks known to false-positive on some executors |
 | `--no-anti-tamper` | Disables anti-tamper entirely |
+| `--at-v1` | Legacy Anti-Tamper v1 |
+| `--at-v2` | Anti-Tamper v2 |
+| `--at-v3` | Hardened Roblox state-machine Anti-Tamper v3 with `Path2D` binding **(default)** |
 | `--luau` | Target pure Luau **(default)** |
 | `--roblox` | Target Roblox Luau environment |
 | `--luajit` | Target LuaJIT 2.0 / 2.1 |
@@ -146,14 +155,13 @@ Unlike the FiveM target, the GLua target has been exercised in a real game, not 
 
 ## 🧩 Modes
 
-| | **Fold** (`--fold`) | **VM** (default / `--vm`) |
-| --- | --- | --- |
-| Approach | Rewrites the Lua source | Compiles to custom bytecode, runs on a generated interpreter |
-| Control-flow flattening | AST-based (`ast_cff.py`) | State-machine bytecode CFF (`bytecode_cff.py`) |
-| String encryption | ✅ ChaCha20 | ✅ ChaCha20 |
-| Number folding | ✅ | — |
-| Chunked loading | ✅ | ✅ |
-| On failure | Falls back to the unflattened source if the AST pass throws | Falls back to fold mode — or errors out if `--vm` was forced |
+| | **Fold** (`--fold`) | **VM** (default / `--vm`) | **Fast VM** (`--fast-vm`) | **Hybrid Native** (`--native`) |
+| --- | --- | --- | --- | --- |
+| Approach | Rewrites the Lua source | Custom bytecode VM with per-instruction security checks | Custom bytecode VM with `exec_nc` split, super-ops, and macro-opcodes | VM-bootloaded encrypted `K-Vault` (`buffer`) + Adaptive AST CFF + Ghost-Twin |
+| Control-flow flattening | AST-based (`ast_cff.py`) | State-machine bytecode CFF (`bytecode_cff.py`) | `bytecode_cff.py` (`skip_loops` in full) | BST AST-CFF on cold blocks + Ghost-Twin loop guards |
+| String & Constant Protection | ✅ ChaCha20 + number fold | ✅ ChaCha20 + protected const pool | ✅ ChaCha20 + protected const pool | ✅ ChaCha20 + `buffer` K-Vault (no plaintext `K` constants) |
+| Prometheus-2 (`luau -O1`) | — | Max security | `10.04x` (legacy) / `10.29x` (full) | `1.13x` |
+| On failure | Falls back to the unflattened source if the AST pass throws | Falls back to fold mode — or errors out if `--vm` was forced | Falls back to fold mode — or errors out if `--vm` was forced | Falls back to AST fold |
 
 ## ✨ Features
 
@@ -278,9 +286,9 @@ Full is the default — only step down if you're actually seeing false-positive 
 
 ## 🎮 Executor Compatibility
 
-All anti-tamper checks in this build were tested and validated on **Delta**, where the default check set produces no false-positive kills. For the `--gmod`/`--glua` target the checks were additionally validated in a real, licensed Garry's Mod client (see [Garry's Mod (GLua) — Verified In-Game](#garrys-mod-glua-verified-in-game)).
+The Roblox target and anti-tamper checks have only been tested on **a couple of executors** so far, where the current check set ran without false-positive kills. For the `--gmod`/`--glua` target the checks were additionally validated in a real, licensed Garry's Mod client (see [Garry's Mod (GLua) — Verified In-Game](#garrys-mod-glua-verified-in-game)).
 
-Other executors are untested and may behave differently — some intentionally spoof or sandbox APIs like `getrawmetatable`, `getfenv`, or `_G` contents, which the anti-tamper layer can read as tampering.
+Other executors remain untested and may behave differently — some intentionally spoof or sandbox APIs like `getrawmetatable`, `getfenv`, or `_G` contents, which the anti-tamper layer can read as tampering.
 
 **If you get a false-positive kill on another executor:**
 
@@ -334,7 +342,8 @@ print(debug.getinfo(print, 'S').short_src)
 ├── luajit_unparse.py   AST → LuaJIT source printer
 ├── luau_ast.py         Dedicated Luau lexer/parser producing an AST
 ├── luau_unparse.py     AST → Luau source printer
-├── ast_cff.py          AST-based control-flow flattening (fold mode)
+├── ast_cff.py          AST-based control-flow flattening (fold & adaptive native mode)
+├── kvault.py           Encrypted buffer constant/string vault and VM bootloader generator
 ├── bytecode_cff.py     Full state-machine and legacy block-reorder bytecode CFF
 ├── mld.py              Field dictionary encoding and compression
 ├── mltn.py             Bytecode RLE & dictionary packing
