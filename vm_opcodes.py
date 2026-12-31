@@ -55,6 +55,7 @@ CANONICAL_OPS = {
     'CLOSE_UPVAL':  0x51,
     'FOR_PREP':     0x60,
     'FOR_LOOP':     0x61,
+    'FOR_LOOP_1':   0x64,
     'TFOR_CALL':    0x62,
     'TFOR_LOOP':    0x63,
     'POP':          0x70,

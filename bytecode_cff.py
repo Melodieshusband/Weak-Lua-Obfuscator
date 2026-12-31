@@ -20,7 +20,7 @@ def _build_melodie_trap(proto, opmap, reg_base=0):
 JUMP_A_OPS = {'JUMP'}
 JUMP_B_OPS = {'JUMP_FALSE', 'JUMP_TRUE', 'JUMP_FALSE_NK', 'JUMP_TRUE_NK',
               'JFALSE_EQ_K', 'JFALSE_NE_K', 'JFALSE_LT_K', 'JFALSE_LE_K', 'JFALSE_GT_K', 'JFALSE_GE_K',
-              'FOR_PREP', 'FOR_LOOP', 'TFOR_LOOP'}
+              'FOR_PREP', 'FOR_LOOP', 'FOR_LOOP_1', 'TFOR_LOOP'}
 TERMINATOR_OPS = {'JUMP', 'RETURN', 'RETURN_NONE'}
 
 ARITY_AB2 = {
@@ -29,7 +29,7 @@ ARITY_AB2 = {
     'RETURN', 'VARARG',
     'JUMP_FALSE', 'JUMP_TRUE', 'JUMP_FALSE_NK', 'JUMP_TRUE_NK',
     'UNM', 'LEN', 'NOT', 'BNOT',
-    'FOR_PREP', 'FOR_LOOP', 'TFOR_LOOP',
+    'FOR_PREP', 'FOR_LOOP', 'FOR_LOOP_1', 'TFOR_LOOP',
     'DUP', 'MOVE',
 }
 ARITY_AB2C = {
@@ -231,7 +231,7 @@ FULL_COND_JUMPS = {
     'JUMP_FALSE', 'JUMP_TRUE', 'JUMP_FALSE_NK', 'JUMP_TRUE_NK',
     'JFALSE_EQ_K', 'JFALSE_NE_K', 'JFALSE_LT_K', 'JFALSE_LE_K', 'JFALSE_GT_K', 'JFALSE_GE_K',
 }
-FULL_LOOP_BRANCHES = {'FOR_PREP', 'FOR_LOOP', 'TFOR_LOOP'}
+FULL_LOOP_BRANCHES = {'FOR_PREP', 'FOR_LOOP', 'FOR_LOOP_1', 'TFOR_LOOP'}
 FULL_RETURNS = {'RETURN', 'RETURN_NONE'}
 FULL_TERMINATORS = {'JUMP'} | FULL_COND_JUMPS | FULL_LOOP_BRANCHES | FULL_RETURNS
 
@@ -267,7 +267,7 @@ def _split_blocks_full(instructions, rev_opmap, skip_loops=False):
         loops = []
         for i, ins in enumerate(instructions):
             name = rev_opmap.get(ins.op)
-            if name in ('FOR_LOOP', 'TFOR_LOOP') and ins.b is not None and 0 <= ins.b <= i:
+            if name in ('FOR_LOOP', 'FOR_LOOP_1', 'TFOR_LOOP') and ins.b is not None and 0 <= ins.b <= i:
                 loops.append((ins.b, i))
             elif name == 'JUMP' and ins.a is not None and 0 <= ins.a <= i:
                 loops.append((ins.a, i))
@@ -477,7 +477,7 @@ def _flatten_proto_full(proto, rng, rev_opmap, opmap, target='luau', skip_loops=
         last = instructions[end - 1]
         last_name = rev_opmap.get(last.op)
         is_inner_loop_end = skip_loops and (
-            (last_name in ('FOR_LOOP', 'TFOR_LOOP') and last.b is not None and start <= last.b < end) or
+            (last_name in ('FOR_LOOP', 'FOR_LOOP_1', 'TFOR_LOOP') and last.b is not None and start <= last.b < end) or
             (last_name == 'JUMP' and last.a is not None and start <= last.a < end)
         )
         body_end = end if is_inner_loop_end else (end - 1 if last_name in FULL_TERMINATORS else end)

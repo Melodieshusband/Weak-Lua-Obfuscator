@@ -73,6 +73,7 @@ OP_CLOSURE       = _DEFAULT_OPMAP['CLOSURE']
 OP_CLOSE_UPVAL   = _DEFAULT_OPMAP['CLOSE_UPVAL']
 OP_FOR_PREP      = _DEFAULT_OPMAP['FOR_PREP']
 OP_FOR_LOOP      = _DEFAULT_OPMAP['FOR_LOOP']
+OP_FOR_LOOP_1    = _DEFAULT_OPMAP['FOR_LOOP_1']
 OP_TFOR_CALL     = _DEFAULT_OPMAP['TFOR_CALL']
 OP_TFOR_LOOP     = _DEFAULT_OPMAP['TFOR_LOOP']
 OP_POP           = _DEFAULT_OPMAP['POP']
@@ -524,6 +525,16 @@ class Compiler:
                 self.emit(OP_LOAD_UPVAL, dst, r[1])
         elif t == 'index':
             tmp = self.scope.reg_counter[0]
+            k_ok, k_val = self._try_const_val(node['key'])
+            if k_ok:
+                obj_r = self._try_local_reg(node['obj'])
+                if obj_r is None:
+                    obj_r = tmp
+                    self.scope.reg_counter[0] += 1
+                    self._expr(node['obj'], obj_r)
+                self.emit(OP_GET_FIELD, dst, obj_r, self.K(k_val))
+                self.scope.reg_counter[0] = tmp
+                return
             obj_r = None if self._may_call(node['key']) else self._try_local_reg(node['obj'])
             if obj_r is None:
                 obj_r = self.scope.reg_counter[0]
@@ -1258,7 +1269,7 @@ class Compiler:
             self.patch(cp, a=cont_target)
         self.emit_close_upvals(var_r, remove=not bool(self.break_patches))
         self.pop_scope(saved_reg + 4)
-        fl = self.emit(OP_FOR_LOOP, init_r, 0)
+        fl = self.emit(OP_FOR_LOOP_1 if not node.get('step') else OP_FOR_LOOP, init_r, 0)
         self.patch(fp, b=self.pc())
         self.patch(fl, b=loop_start)
         if self.break_patches:
@@ -2427,6 +2438,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
     p_vmcp = N(); p_vmub = N(); p_mcp = N(); p_fnt = N()
     p_fpool = N(); p_fplen = N()
     p_norm = N(); f_hascaps = N(); p_hascaps = N(); p_nop = N()
+    p_a1 = N(); p_a2p = N(); p_a3 = N(); p_a4 = N()
     rel_vr = f"local {p_fplen}=#{p_fpool} if {p_fplen}<64 then table.clear({p_vr}) {p_fpool}[{p_fplen}+1]={p_vr} end " if use_fast else ""
 
     def G(r):
@@ -2448,8 +2460,17 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
     decoy_op_nums = free_op_nums[:min(14, len(free_op_nums))]
 
     if use_fast:
-        canon_names = list(om.keys())
-        rng.shuffle(canon_names)
+        hot_set = [
+            'ADD_K', 'ADD', 'MUL', 'MOD_K', 'GET_TABLE', 'SET_TABLE',
+            'GET_FIELD', 'FOR_LOOP_1', 'FOR_LOOP', 'CALL', 'MOVE',
+            'LOAD_CONST', 'JFALSE_EQ_K', 'JFALSE_GT_K', 'RETURN',
+        ]
+        hot_present = [n for n in hot_set if n in om]
+        cold_present = [n for n in om.keys() if n not in set(hot_present)]
+        rng.shuffle(hot_present)
+        rng.shuffle(cold_present)
+        canon_names = hot_present + cold_present
+        hot_split = len(hot_present)
         canon_id = {name: idx + 1 for idx, name in enumerate(canon_names)}
         norm_entries = []
         for _oname, _ovals in om.items():
@@ -2483,7 +2504,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
     fmt_tbl_v = N()
     fmt_v = N()
     fmt_entries = []
-    ab2_ops = {'LOAD_CONST','LOAD_VAR','SET_VAR','LOAD_GLOBAL','SET_GLOBAL','CLOSURE','LOAD_UPVAL','SET_UPVAL','RETURN','VARARG','JUMP_FALSE','JUMP_TRUE','JUMP_FALSE_NK','JUMP_TRUE_NK','UNM','LEN','NOT','BNOT','FOR_PREP','FOR_LOOP','TFOR_LOOP','DUP','MOVE'}
+    ab2_ops = {'LOAD_CONST','LOAD_VAR','SET_VAR','LOAD_GLOBAL','SET_GLOBAL','CLOSURE','LOAD_UPVAL','SET_UPVAL','RETURN','VARARG','JUMP_FALSE','JUMP_TRUE','JUMP_FALSE_NK','JUMP_TRUE_NK','UNM','LEN','NOT','BNOT','FOR_PREP','FOR_LOOP','FOR_LOOP_1','TFOR_LOOP','DUP','MOVE'}
     ab2c_ops = {'GET_TABLE','SET_TABLE','SET_LIST','SET_LIST_MULTI','GET_FIELD','SET_FIELD','ADD','SUB','MUL','DIV','MOD','POW','CONCAT','IDIV','AND','OR','BAND','BOR','BXOR','SHL','SHR','EQ','NE','LT','LE','GT','GE','ADD_K','SUB_K','MUL_K','DIV_K','MOD_K','EQ_K','NE_K','LT_K','LE_K','GT_K','GE_K','JFALSE_EQ_K','JFALSE_NE_K','JFALSE_LT_K','JFALSE_LE_K','JFALSE_GT_K','JFALSE_GE_K','CALL','CALL_METHOD','TFOR_CALL'}
     for op_name, vals in om.items():
         fc = 2 if op_name in ab2_ops else (3 if op_name in ab2c_ops else 1)
@@ -2773,6 +2794,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
                     f"local {p_mcp}={p_vmcp}[{p_fnv}] "
                     f"if {p_mcp} then "
                     f"local {p_t}={p_vmub}[{p_fnv}] "
+                    f"if not {p_mcp}.{f_va} and {p_mcp}.{f_pr}<=4 and {p_nargs2}<=3 then "
                     f"if {p_nret}==1 and {p_nargs2}==0 then {S(p_a2, f'{exec_v}({p_mcp},{p_t})')}"
                     f"elseif {p_nret}==1 and {p_nargs2}==1 then {S(p_a2, f'{exec_v}({p_mcp},{p_t},{g1})')}"
                     f"elseif {p_nret}==1 and {p_nargs2}==2 then {S(p_a2, f'{exec_v}({p_mcp},{p_t},{g1},{g2})')}"
@@ -2782,12 +2804,23 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
                     f"elseif {p_nret}==0 and {p_nargs2}==2 then {exec_v}({p_mcp},{p_t},{g1},{g2}) "
                     f"elseif {p_nret}==0 and {p_nargs2}==3 then {exec_v}({p_mcp},{p_t},{g1},{g2},{g3}) "
                     f"else "
+                    f"local {p_res}={pack_v}({exec_v}({p_mcp},{p_t},{g1},{g2},{g3})) "
+                    f"if {p_nret}==255 then "
+                    f"for {p_jj}=1,{p_res}.n do {S(f'{p_a2}+{p_jj}-1', f'{p_res}[{p_jj}]')}end "
+                    f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
+                    f"{p_vtop}={p_a2}+{p_res}.n "
+                    f"elseif {p_nret}>0 then {S(p_a2, f'{p_res}[1]')}end "
+                    f"end "
+                    f"else "
                     f"local {p_callargs}={{}} local {p_ncallargs}=0 "
                     f"if {p_nargs2}==255 then "
                     f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={G(p_jj)} {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
                     f"{p_ncallargs}={p_kk}-1 "
                     f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={G(f'{p_a2}+{p_jj}')} end {p_ncallargs}={p_nargs2} end "
-                    f"local {p_res}={pack_v}({exec_v}({p_mcp},{p_t},{unpack_v}({p_callargs},1,{p_ncallargs}))) "
+                    f"{p_callargs}.n={p_ncallargs} "
+                    f"local {p_res} "
+                    f"if {p_mcp}.{f_va} or {p_mcp}.{f_pr}>4 then {p_res}={pack_v}({exec_v}({p_mcp},{p_t},{p_callargs})) "
+                    f"else {p_res}={pack_v}({exec_v}({p_mcp},{p_t},{p_callargs}[1],{p_callargs}[2],{p_callargs}[3],{p_callargs}[4])) end "
                     f"if {p_nret}==255 then "
                     f"for {p_jj}=1,{p_res}.n do {S(f'{p_a2}+{p_jj}-1', f'{p_res}[{p_jj}]')}end "
                     f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
@@ -2889,7 +2922,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
                         f"{p_childubox}[{p_ii}-1]={p_x} "
                         f"else {p_childubox}[{p_ii}-1]={ubox_v}[{p_ud}.idx] end "
                         f"end "
-                        f"local {p_fnt}=function(...) return {exec_v}({p_cp},{p_childubox},...) end {p_vmcp}[{p_fnt}]={p_cp} {p_vmub}[{p_fnt}]={p_childubox} {S(p_a2, p_fnt)}"
+                        f"local {p_fnt} if {p_cp}.{f_va} or {p_cp}.{f_pr}>4 then {p_fnt}=function(...) return {exec_v}({p_cp},{p_childubox},{{n=select('#',...),...}}) end else {p_fnt}=function({p_a1},{p_a2p},{p_a3},{p_a4}) return {exec_v}({p_cp},{p_childubox},{p_a1},{p_a2p},{p_a3},{p_a4}) end end {p_vmcp}[{p_fnt}]={p_cp} {p_vmub}[{p_fnt}]={p_childubox} {S(p_a2, p_fnt)}"
                     )
                 else:
                     body = (
@@ -2913,6 +2946,11 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
                     f"local {p_iv}={G(f'{p_a2}+3')}+{G(f'{p_a2}+2')} "
                     f"local {p_lim}={G(f'{p_a2}+1')} local {p_st}={G(f'{p_a2}+2')} "
                     f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {S(f'{p_a2}+3', p_iv)}{p_pc}={p_b2}+1 end "
+                )
+            elif op_name == "FOR_LOOP_1":
+                body = (
+                    f"local {p_iv}={G(f'{p_a2}+3')}+1 "
+                    f"if {p_iv}<={G(f'{p_a2}+1')} then {S(f'{p_a2}+3', p_iv)}{p_pc}={p_b2}+1 end "
                 )
             elif op_name == "TFOR_CALL":
                 body = (
@@ -2991,7 +3029,14 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         return f"if {p_op2}<{pivot} then {build_bst(items[:mid])}else {build_bst(items[mid:])}end "
 
     dispatch_tree = build_bst(dispatch_items)
-    dispatch_nocap = build_bst(dispatch_items_nc) if use_fast else ""
+    if use_fast and 0 < hot_split < len(dispatch_items_nc):
+        pivot_hot = dispatch_items_nc[hot_split][0]
+        dispatch_nocap = (
+            f"if {p_op2}<{pivot_hot} then {build_bst(dispatch_items_nc[:hot_split])}"
+            f"else {build_bst(dispatch_items_nc[hot_split:])}end "
+        )
+    else:
+        dispatch_nocap = build_bst(dispatch_items_nc) if use_fast else ""
 
     lua = (
         f"{prologue}"
@@ -3254,30 +3299,59 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         f"local function {idchk_v}({p_idfn}) "
         f"return false end "
 
-        f"local function {exec_v}({p_proto},{ubox_v},...) "
-        + (f"local {p_fplen}=#{p_fpool} local {p_vr} if {p_fplen}>0 then {p_vr}={p_fpool}[{p_fplen}] {p_fpool}[{p_fplen}]=nil else {p_vr}={{}} end " if use_fast else f"local {p_vr}={{}} ")
-        + (f"local {p_rb} " if use_fast else f"local {p_rb}={{}} ")
-        + f"local {p_vtop}=0 "
-        f"local {p_va} "
-        f"local {p_van}=0 "
-        f"local {p_np}={p_proto}.{f_pr} "
-        f"if {p_proto}.{f_va} then "
-        f"local {args_v}={{...}} "
-        f"local {nargs_v}=select('#',...) "
-        f"{p_va}={{}} "
-        f"for {i_v}={p_np}+1,{nargs_v} do {p_va}[{i_v}-{p_np}]={args_v}[{i_v}] end "
-        f"{p_van}={nargs_v}-{p_np} if {p_van}<0 then {p_van}=0 end "
-        f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
-        f"else "
-        f"if {p_np}==1 then {p_vr}[1]=... "
-        f"elseif {p_np}==2 then {p_vr}[1],{p_vr}[2]=... "
-        f"elseif {p_np}==3 then {p_vr}[1],{p_vr}[2],{p_vr}[3]=... "
-        f"elseif {p_np}==4 then {p_vr}[1],{p_vr}[2],{p_vr}[3],{p_vr}[4]=... "
-        f"elseif {p_np}>4 then "
-        f"local {args_v}={{...}} "
-        f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
-        f"end "
-        f"end "
+        + (
+            (
+                f"local function {exec_v}({p_proto},{ubox_v},{p_a1},{p_a2p},{p_a3},{p_a4}) "
+                f"local {p_fplen}=#{p_fpool} local {p_vr} if {p_fplen}>0 then {p_vr}={p_fpool}[{p_fplen}] {p_fpool}[{p_fplen}]=nil else {p_vr}={{}} end "
+                f"local {p_rb} "
+                f"local {p_vtop}=0 "
+                f"local {p_va} "
+                f"local {p_van}=0 "
+                f"local {p_np}={p_proto}.{f_pr} "
+                f"if {p_proto}.{f_va} then "
+                f"local {args_v}={p_a1} "
+                f"local {nargs_v}={args_v}.n "
+                f"{p_va}={{}} "
+                f"for {i_v}={p_np}+1,{nargs_v} do {p_va}[{i_v}-{p_np}]={args_v}[{i_v}] end "
+                f"{p_van}={nargs_v}-{p_np} if {p_van}<0 then {p_van}=0 end "
+                f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
+                f"else "
+                f"if {p_np}==1 then {p_vr}[1]={p_a1} "
+                f"elseif {p_np}==2 then {p_vr}[1],{p_vr}[2]={p_a1},{p_a2p} "
+                f"elseif {p_np}==3 then {p_vr}[1],{p_vr}[2],{p_vr}[3]={p_a1},{p_a2p},{p_a3} "
+                f"elseif {p_np}==4 then {p_vr}[1],{p_vr}[2],{p_vr}[3],{p_vr}[4]={p_a1},{p_a2p},{p_a3},{p_a4} "
+                f"elseif {p_np}>4 then "
+                f"local {args_v}={p_a1} "
+                f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
+                f"end "
+                f"end "
+            ) if use_fast else (
+                f"local function {exec_v}({p_proto},{ubox_v},...) "
+                f"local {p_vr}={{}} "
+                f"local {p_rb}={{}} "
+                f"local {p_vtop}=0 "
+                f"local {p_va} "
+                f"local {p_van}=0 "
+                f"local {p_np}={p_proto}.{f_pr} "
+                f"if {p_proto}.{f_va} then "
+                f"local {args_v}={{...}} "
+                f"local {nargs_v}=select('#',...) "
+                f"{p_va}={{}} "
+                f"for {i_v}={p_np}+1,{nargs_v} do {p_va}[{i_v}-{p_np}]={args_v}[{i_v}] end "
+                f"{p_van}={nargs_v}-{p_np} if {p_van}<0 then {p_van}=0 end "
+                f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
+                f"else "
+                f"if {p_np}==1 then {p_vr}[1]=... "
+                f"elseif {p_np}==2 then {p_vr}[1],{p_vr}[2]=... "
+                f"elseif {p_np}==3 then {p_vr}[1],{p_vr}[2],{p_vr}[3]=... "
+                f"elseif {p_np}==4 then {p_vr}[1],{p_vr}[2],{p_vr}[3],{p_vr}[4]=... "
+                f"elseif {p_np}>4 then "
+                f"local {args_v}={{...}} "
+                f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
+                f"end "
+                f"end "
+            )
+        ) +
         f"local {consts_v}={p_proto}.{f_ct} "
         f"local {p_iop}={p_proto}.{f_iop} "
         f"local {p_ia}={p_proto}.{f_ia} "
@@ -3302,36 +3376,6 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
                 f"if not {p_proto}.{f_hascaps} then "
                 f"while {p_pc}<={p_nins2} do "
                 f"local {p_op2}={p_iop}[{p_pc}] local {p_a2}={p_ia}[{p_pc}] local {p_b2}={p_ib}[{p_pc}] local {p_c2}={p_ic}[{p_pc}] "
-                f"{p_exec_canary}={p_exec_canary}+1 "
-                f"if {p_exec_canary}>={canary_window} then "
-                + (
-                    f"if {detect_var} then "
-                    f"local {p_tj1}={rng.randint(1000,9999)} "
-                    f"local {p_tj2}={p_tj1}+{rng.randint(1000,9999)} "
-                    f"local {p_tj3}=true "
-                    f"while {p_tj3} do {p_tj2}={p_tj2}+1 end "
-                    f"end "
-                    if detect_var else ""
-                ) +
-                f"local {p_chk}={p_ichk}[{p_pc}] "
-                f"if {p_chk}~=nil and {p_chk}~={chk_v}({p_op2},{p_a2},{p_b2},{p_c2}) then "
-                f"if {p_proto}.{f_trap}~=nil then "
-                f"{p_op2}={OV('JUMP')} {p_a2}={p_proto}.{f_trap} {p_b2}=nil {p_c2}=nil "
-                f"else "
-                f"{p_op2}={OV('RETURN_NONE')} {p_a2}=0 {p_b2}=nil {p_c2}=nil "
-                f"end "
-                f"end "
-                f"local {p_cnow}={p_ti} and {p_ti}() or 0 "
-                f"if {p_canary_ok} and {p_ti} and ({p_cnow}-{p_canary_ok})>{canary_budget} then "
-                f"if {p_proto}.{f_trap}~=nil then "
-                f"{p_op2}={OV('JUMP')} {p_a2}={p_proto}.{f_trap} {p_b2}=nil {p_c2}=nil "
-                f"else "
-                f"{p_op2}={OV('RETURN_NONE')} {p_a2}=0 {p_b2}=nil {p_c2}=nil "
-                f"end "
-                f"end "
-                f"{p_canary_ok}={p_cnow} "
-                f"{p_exec_canary}=0 "
-                f"end "
                 f"{p_pc}={p_pc}+1 "
                 f"{dispatch_nocap}"
                 f"end "
@@ -3417,7 +3461,8 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         f"end "
 
         f"local {fn_v} "
-        f"do local {i_v},{j_v}={ldp_v}({data_v},{p_bodystart}) {data_v}=nil {fn_v}=function(...) return {exec_v}({i_v},{{}},...) end end "
+        f"do local {i_v},{j_v}={ldp_v}({data_v},{p_bodystart}) {data_v}=nil "
+        + (f"if {i_v}.{f_va} or {i_v}.{f_pr}>4 then {fn_v}=function(...) return {exec_v}({i_v},{{}},{{n=select('#',...),...}}) end else {fn_v}=function({p_a1},{p_a2p},{p_a3},{p_a4}) return {exec_v}({i_v},{{}},{p_a1},{p_a2p},{p_a3},{p_a4}) end end end " if use_fast else f"{fn_v}=function(...) return {exec_v}({i_v},{{}},...) end end ") +
         f"return {fn_v}(...) "
     )
     return lua
@@ -3508,7 +3553,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
             ('RETURN','VARARG'),
             ('JUMP_FALSE','JUMP_TRUE','JUMP_FALSE_NK','JUMP_TRUE_NK'),
             ('UNM','LEN','NOT','BNOT'),
-            ('FOR_PREP','FOR_LOOP','TFOR_LOOP'),
+            ('FOR_PREP','FOR_LOOP','FOR_LOOP_1','TFOR_LOOP'),
             ('DUP','MOVE'),
         ]
         groups_ab2c = [
@@ -3717,6 +3762,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
                 f"local {p_mcp}={p_vmcp}[{p_fnv}] "
                 f"if {p_mcp} then "
                 f"local {p_t}={p_vmub}[{p_fnv}] "
+                f"if not {p_mcp}.{f_va} and {p_mcp}.{f_pr}<=4 and {p_nargs2}<=3 then "
                 f"if {p_nret}==1 and {p_nargs2}==0 then {S(p_a2, f'{exec_v}({p_mcp},{p_t})')}"
                 f"elseif {p_nret}==1 and {p_nargs2}==1 then {S(p_a2, f'{exec_v}({p_mcp},{p_t},{g1})')}"
                 f"elseif {p_nret}==1 and {p_nargs2}==2 then {S(p_a2, f'{exec_v}({p_mcp},{p_t},{g1},{g2})')}"
@@ -3726,12 +3772,23 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
                 f"elseif {p_nret}==0 and {p_nargs2}==2 then {exec_v}({p_mcp},{p_t},{g1},{g2}) "
                 f"elseif {p_nret}==0 and {p_nargs2}==3 then {exec_v}({p_mcp},{p_t},{g1},{g2},{g3}) "
                 f"else "
+                f"local {p_res}={pack_v}({exec_v}({p_mcp},{p_t},{g1},{g2},{g3})) "
+                f"if {p_nret}==255 then "
+                f"for {p_jj}=1,{p_res}.n do {S(f'{p_a2}+{p_jj}-1', f'{p_res}[{p_jj}]')}end "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
+                f"{p_vtop}={p_a2}+{p_res}.n "
+                f"elseif {p_nret}>0 then {S(p_a2, f'{p_res}[1]')}end "
+                f"end "
+                f"else "
                 f"local {p_callargs}={{}} local {p_ncallargs}=0 "
                 f"if {p_nargs2}==255 then "
                 f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={G(p_jj)} {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
                 f"{p_ncallargs}={p_kk}-1 "
                 f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={G(f'{p_a2}+{p_jj}')} end {p_ncallargs}={p_nargs2} end "
-                f"local {p_res}={pack_v}({exec_v}({p_mcp},{p_t},{unpack_v}({p_callargs},1,{p_ncallargs}))) "
+                f"{p_callargs}.n={p_ncallargs} "
+                f"local {p_res} "
+                f"if {p_mcp}.{f_va} or {p_mcp}.{f_pr}>4 then {p_res}={pack_v}({exec_v}({p_mcp},{p_t},{p_callargs})) "
+                f"else {p_res}={pack_v}({exec_v}({p_mcp},{p_t},{p_callargs}[1],{p_callargs}[2],{p_callargs}[3],{p_callargs}[4])) end "
                 f"if {p_nret}==255 then "
                 f"for {p_jj}=1,{p_res}.n do {S(f'{p_a2}+{p_jj}-1', f'{p_res}[{p_jj}]')}end "
                 f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
@@ -3857,6 +3914,11 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
                 f"local {p_iv}={G(f'{p_a2}+3')}+{G(f'{p_a2}+2')} "
                 f"local {p_lim}={G(f'{p_a2}+1')} local {p_st}={G(f'{p_a2}+2')} "
                 f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {S(f'{p_a2}+3', p_iv)}{p_pc}={p_b2}+1 end "
+            )
+        elif op_name == "FOR_LOOP_1":
+            body = (
+                f"local {p_iv}={G(f'{p_a2}+3')}+1 "
+                f"if {p_iv}<={G(f'{p_a2}+1')} then {S(f'{p_a2}+3', p_iv)}{p_pc}={p_b2}+1 end "
             )
         elif op_name == "TFOR_CALL":
             body = (
@@ -4295,7 +4357,8 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"end "
 
         f"local {fn_v} "
-        f"do local {i_v},{j_v}={ldp_v}({data_v},{p_bodystart}) {data_v}=nil {fn_v}=function(...) return {exec_v}({i_v},{{}},...) end end "
+        f"do local {i_v},{j_v}={ldp_v}({data_v},{p_bodystart}) {data_v}=nil "
+        + (f"if {i_v}.{f_va} or {i_v}.{f_pr}>4 then {fn_v}=function(...) return {exec_v}({i_v},{{}},{{n=select('#',...),...}}) end else {fn_v}=function({p_a1},{p_a2p},{p_a3},{p_a4}) return {exec_v}({i_v},{{}},{p_a1},{p_a2p},{p_a3},{p_a4}) end end end " if use_fast else f"{fn_v}=function(...) return {exec_v}({i_v},{{}},...) end end ") +
         f"return {fn_v}(...) "
     )
     return lua
@@ -4354,6 +4417,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
     p_vmcp = N(); p_vmub = N(); p_mcp = N(); p_fnt = N(); p_np = N()
     p_fpool = N(); p_fplen = N()
     p_norm = N(); f_hascaps = N(); p_hascaps = N(); p_nop = N()
+    p_a1 = N(); p_a2p = N(); p_a3 = N(); p_a4 = N()
     rel_vr = f"local {p_fplen}=#{p_fpool} if {p_fplen}<64 then table.clear({p_vr}) {p_fpool}[{p_fplen}+1]={p_vr} end " if use_fast else ""
     p_exec_canary = N()
 
@@ -4405,7 +4469,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
             ('RETURN','VARARG'),
             ('JUMP_FALSE','JUMP_TRUE','JUMP_FALSE_NK','JUMP_TRUE_NK'),
             ('UNM','LEN','NOT','BNOT'),
-            ('FOR_PREP','FOR_LOOP','TFOR_LOOP'),
+            ('FOR_PREP','FOR_LOOP','FOR_LOOP_1','TFOR_LOOP'),
             ('DUP','MOVE'),
         ]
         groups_ab2c = [
@@ -4614,6 +4678,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
                 f"local {p_mcp}={p_vmcp}[{p_fnv}] "
                 f"if {p_mcp} then "
                 f"local {p_t}={p_vmub}[{p_fnv}] "
+                f"if not {p_mcp}.{f_va} and {p_mcp}.{f_pr}<=4 and {p_nargs2}<=3 then "
                 f"if {p_nret}==1 and {p_nargs2}==0 then {S(p_a2, f'{exec_v}({p_mcp},{p_t})')}"
                 f"elseif {p_nret}==1 and {p_nargs2}==1 then {S(p_a2, f'{exec_v}({p_mcp},{p_t},{g1})')}"
                 f"elseif {p_nret}==1 and {p_nargs2}==2 then {S(p_a2, f'{exec_v}({p_mcp},{p_t},{g1},{g2})')}"
@@ -4623,12 +4688,23 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
                 f"elseif {p_nret}==0 and {p_nargs2}==2 then {exec_v}({p_mcp},{p_t},{g1},{g2}) "
                 f"elseif {p_nret}==0 and {p_nargs2}==3 then {exec_v}({p_mcp},{p_t},{g1},{g2},{g3}) "
                 f"else "
+                f"local {p_res}={pack_v}({exec_v}({p_mcp},{p_t},{g1},{g2},{g3})) "
+                f"if {p_nret}==255 then "
+                f"for {p_jj}=1,{p_res}.n do {S(f'{p_a2}+{p_jj}-1', f'{p_res}[{p_jj}]')}end "
+                f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
+                f"{p_vtop}={p_a2}+{p_res}.n "
+                f"elseif {p_nret}>0 then {S(p_a2, f'{p_res}[1]')}end "
+                f"end "
+                f"else "
                 f"local {p_callargs}={{}} local {p_ncallargs}=0 "
                 f"if {p_nargs2}==255 then "
                 f"local {p_jj}={p_a2}+1 local {p_kk}=1 while {p_jj}<{p_vtop} do {p_callargs}[{p_kk}]={G(p_jj)} {p_jj}={p_jj}+1 {p_kk}={p_kk}+1 end "
                 f"{p_ncallargs}={p_kk}-1 "
                 f"else for {p_jj}=1,{p_nargs2} do {p_callargs}[{p_jj}]={G(f'{p_a2}+{p_jj}')} end {p_ncallargs}={p_nargs2} end "
-                f"local {p_res}={pack_v}({exec_v}({p_mcp},{p_t},{unpack_v}({p_callargs},1,{p_ncallargs}))) "
+                f"{p_callargs}.n={p_ncallargs} "
+                f"local {p_res} "
+                f"if {p_mcp}.{f_va} or {p_mcp}.{f_pr}>4 then {p_res}={pack_v}({exec_v}({p_mcp},{p_t},{p_callargs})) "
+                f"else {p_res}={pack_v}({exec_v}({p_mcp},{p_t},{p_callargs}[1],{p_callargs}[2],{p_callargs}[3],{p_callargs}[4])) end "
                 f"if {p_nret}==255 then "
                 f"for {p_jj}=1,{p_res}.n do {S(f'{p_a2}+{p_jj}-1', f'{p_res}[{p_jj}]')}end "
                 f"for {p_jj} in pairs({p_vr}) do if {p_jj}>={p_a2}+{p_res}.n and {p_jj}<65536 then {S(p_jj, 'nil')}end end "
@@ -4754,6 +4830,11 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
                 f"local {p_iv}={G(f'{p_a2}+3')}+{G(f'{p_a2}+2')} "
                 f"local {p_lim}={G(f'{p_a2}+1')} local {p_st}={G(f'{p_a2}+2')} "
                 f"if ({p_st}>0 and {p_iv}<={p_lim}) or ({p_st}<0 and {p_iv}>={p_lim}) then {S(f'{p_a2}+3', p_iv)}{p_pc}={p_b2}+1 end "
+            )
+        elif op_name == "FOR_LOOP_1":
+            body = (
+                f"local {p_iv}={G(f'{p_a2}+3')}+1 "
+                f"if {p_iv}<={G(f'{p_a2}+1')} then {S(f'{p_a2}+3', p_iv)}{p_pc}={p_b2}+1 end "
             )
         elif op_name == "TFOR_CALL":
             body = (
@@ -4930,30 +5011,59 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"local function {idchk_v}({p_idfn}) "
         f"return false end "
 
-        f"local function {exec_v}({p_proto},{ubox_v},...) "
-        + (f"local {p_fplen}=#{p_fpool} local {p_vr} if {p_fplen}>0 then {p_vr}={p_fpool}[{p_fplen}] {p_fpool}[{p_fplen}]=nil else {p_vr}={{}} end " if use_fast else f"local {p_vr}={{}} ")
-        + (f"local {p_rb} " if use_fast else f"local {p_rb}={{}} ")
-        + f"local {p_vtop}=0 "
-        f"local {p_va} "
-        f"local {p_van}=0 "
-        f"local {p_np}={p_proto}.{f_pr} "
-        f"if {p_proto}.{f_va} then "
-        f"local {args_v}={{...}} "
-        f"local {nargs_v}=select('#',...) "
-        f"{p_va}={{}} "
-        f"for {i_v}={p_np}+1,{nargs_v} do {p_va}[{i_v}-{p_np}]={args_v}[{i_v}] end "
-        f"{p_van}={nargs_v}-{p_np} if {p_van}<0 then {p_van}=0 end "
-        f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
-        f"else "
-        f"if {p_np}==1 then {p_vr}[1]=... "
-        f"elseif {p_np}==2 then {p_vr}[1],{p_vr}[2]=... "
-        f"elseif {p_np}==3 then {p_vr}[1],{p_vr}[2],{p_vr}[3]=... "
-        f"elseif {p_np}==4 then {p_vr}[1],{p_vr}[2],{p_vr}[3],{p_vr}[4]=... "
-        f"elseif {p_np}>4 then "
-        f"local {args_v}={{...}} "
-        f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
-        f"end "
-        f"end "
+        + (
+            (
+                f"local function {exec_v}({p_proto},{ubox_v},{p_a1},{p_a2p},{p_a3},{p_a4}) "
+                f"local {p_fplen}=#{p_fpool} local {p_vr} if {p_fplen}>0 then {p_vr}={p_fpool}[{p_fplen}] {p_fpool}[{p_fplen}]=nil else {p_vr}={{}} end "
+                f"local {p_rb} "
+                f"local {p_vtop}=0 "
+                f"local {p_va} "
+                f"local {p_van}=0 "
+                f"local {p_np}={p_proto}.{f_pr} "
+                f"if {p_proto}.{f_va} then "
+                f"local {args_v}={p_a1} "
+                f"local {nargs_v}={args_v}.n "
+                f"{p_va}={{}} "
+                f"for {i_v}={p_np}+1,{nargs_v} do {p_va}[{i_v}-{p_np}]={args_v}[{i_v}] end "
+                f"{p_van}={nargs_v}-{p_np} if {p_van}<0 then {p_van}=0 end "
+                f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
+                f"else "
+                f"if {p_np}==1 then {p_vr}[1]={p_a1} "
+                f"elseif {p_np}==2 then {p_vr}[1],{p_vr}[2]={p_a1},{p_a2p} "
+                f"elseif {p_np}==3 then {p_vr}[1],{p_vr}[2],{p_vr}[3]={p_a1},{p_a2p},{p_a3} "
+                f"elseif {p_np}==4 then {p_vr}[1],{p_vr}[2],{p_vr}[3],{p_vr}[4]={p_a1},{p_a2p},{p_a3},{p_a4} "
+                f"elseif {p_np}>4 then "
+                f"local {args_v}={p_a1} "
+                f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
+                f"end "
+                f"end "
+            ) if use_fast else (
+                f"local function {exec_v}({p_proto},{ubox_v},...) "
+                f"local {p_vr}={{}} "
+                f"local {p_rb}={{}} "
+                f"local {p_vtop}=0 "
+                f"local {p_va} "
+                f"local {p_van}=0 "
+                f"local {p_np}={p_proto}.{f_pr} "
+                f"if {p_proto}.{f_va} then "
+                f"local {args_v}={{...}} "
+                f"local {nargs_v}=select('#',...) "
+                f"{p_va}={{}} "
+                f"for {i_v}={p_np}+1,{nargs_v} do {p_va}[{i_v}-{p_np}]={args_v}[{i_v}] end "
+                f"{p_van}={nargs_v}-{p_np} if {p_van}<0 then {p_van}=0 end "
+                f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
+                f"else "
+                f"if {p_np}==1 then {p_vr}[1]=... "
+                f"elseif {p_np}==2 then {p_vr}[1],{p_vr}[2]=... "
+                f"elseif {p_np}==3 then {p_vr}[1],{p_vr}[2],{p_vr}[3]=... "
+                f"elseif {p_np}==4 then {p_vr}[1],{p_vr}[2],{p_vr}[3],{p_vr}[4]=... "
+                f"elseif {p_np}>4 then "
+                f"local {args_v}={{...}} "
+                f"for {i_v}=1,{p_np} do {p_vr}[{i_v}]={args_v}[{i_v}] end "
+                f"end "
+                f"end "
+            )
+        ) +
         f"local {consts_v}={p_proto}.{f_ct} "
         f"local {p_iop}={p_proto}.iop "
         f"local {p_ia}={p_proto}.ia "
@@ -4989,7 +5099,8 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"end "
 
         f"local {fn_v} "
-        f"do local {i_v},{j_v}={ldp_v}({data_v},1) {data_v}=nil {fn_v}=function(...) return {exec_v}({i_v},{{}},...) end end "
+        f"do local {i_v},{j_v}={ldp_v}({data_v},1) {data_v}=nil "
+        + (f"if {i_v}.{f_va} or {i_v}.{f_pr}>4 then {fn_v}=function(...) return {exec_v}({i_v},{{}},{{n=select('#',...),...}}) end else {fn_v}=function({p_a1},{p_a2p},{p_a3},{p_a4}) return {exec_v}({i_v},{{}},{p_a1},{p_a2p},{p_a3},{p_a4}) end end end " if use_fast else f"{fn_v}=function(...) return {exec_v}({i_v},{{}},...) end end ") +
         f"return {fn_v}(...) "
     )
     return lua
