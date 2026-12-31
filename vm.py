@@ -1263,27 +1263,40 @@ def tokenize(src, target="luau"):
             i = j + 1
             continue
         if src[i] == '-' and i+1 < n and src[i+1] == '-':
-            if i+3 < n and src[i+2] == '[' and src[i+3] == '[':
-                i += 4
-                while i < n and not (src[i] == ']' and i+1 < n and src[i+1] == ']'):
-                    i += 1
-                i += 2
-            else:
-                while i < n and src[i] != '\n':
-                    i += 1
+            if i+2 < n and src[i+2] == '[':
+                j = i + 3
+                while j < n and src[j] == '=':
+                    j += 1
+                if j < n and src[j] == '[':
+                    eqs = j - (i + 3)
+                    close_tok = ']' + ('=' * eqs) + ']'
+                    end = src.find(close_tok, j + 1)
+                    i = (end + len(close_tok)) if end != -1 else n
+                    continue
+            while i < n and src[i] != '\n':
+                i += 1
             continue
         if src[i] in ' \t\r\n':
             i += 1
             continue
-        if src[i] == '[' and i+1 < n and src[i+1] == '[':
-            i += 2
-            s = []
-            while i < n and not (src[i] == ']' and i+1 < n and src[i+1] == ']'):
-                s.append(src[i])
-                i += 1
-            i += 2
-            tokens.append(('STRING', ''.join(s)))
-            continue
+        if src[i] == '[':
+            j = i + 1
+            while j < n and src[j] == '=':
+                j += 1
+            if j < n and src[j] == '[':
+                eqs = j - (i + 1)
+                close_tok = ']' + ('=' * eqs) + ']'
+                start_body = j + 1
+                if start_body < n and src[start_body] == '\r':
+                    start_body += 1
+                if start_body < n and src[start_body] == '\n':
+                    start_body += 1
+                end = src.find(close_tok, start_body)
+                if end == -1:
+                    raise SyntaxError("unfinished long string")
+                tokens.append(('STRING', src[start_body:end]))
+                i = end + len(close_tok)
+                continue
         if src[i] in ('"', "'"):
             q = src[i]
             i += 1
