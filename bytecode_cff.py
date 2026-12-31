@@ -20,8 +20,9 @@ def _build_melodie_trap(proto, opmap, reg_base=0):
 JUMP_A_OPS = {'JUMP'}
 JUMP_B_OPS = {'JUMP_FALSE', 'JUMP_TRUE', 'JUMP_FALSE_NK', 'JUMP_TRUE_NK',
               'JFALSE_EQ_K', 'JFALSE_NE_K', 'JFALSE_LT_K', 'JFALSE_LE_K', 'JFALSE_GT_K', 'JFALSE_GE_K',
-              'FOR_PREP', 'FOR_LOOP', 'FOR_LOOP_1', 'TFOR_LOOP'}
-TERMINATOR_OPS = {'JUMP', 'RETURN', 'RETURN_NONE'}
+              'JFALSE_GT_U', 'JFALSE_LT_U', 'JFALSE_EQ_U',
+              'FOR_PREP', 'FOR_LOOP', 'FOR_LOOP_1', 'TFOR_LOOP', 'TFOR_CALL_LOOP'}
+TERMINATOR_OPS = {'JUMP', 'RETURN', 'RETURN_NONE', 'TAIL_CALL_1', 'MOD_K_RET'}
 
 ARITY_AB2 = {
     'LOAD_CONST', 'LOAD_VAR', 'SET_VAR', 'LOAD_GLOBAL', 'SET_GLOBAL', 'CLOSURE',
@@ -42,8 +43,10 @@ ARITY_AB2C = {
     'ADD_K', 'SUB_K', 'MUL_K', 'DIV_K', 'MOD_K',
     'EQ_K', 'NE_K', 'LT_K', 'LE_K', 'GT_K', 'GE_K',
     'JFALSE_EQ_K', 'JFALSE_NE_K', 'JFALSE_LT_K', 'JFALSE_LE_K', 'JFALSE_GT_K', 'JFALSE_GE_K',
-    'CALL', 'CALL_METHOD',
-    'TFOR_CALL',
+    'CALL', 'CALL_METHOD', 'TAIL_CALL_1', 'CALL_1_R', 'CALL_2_R', 'CALL_3_R',
+    'TFOR_CALL', 'TFOR_CALL_LOOP',
+    'MUL_ADD', 'ADD_MOD_K', 'MUL_MOD_K', 'MUL_ADD_K', 'ADD_K_MUL', 'MUL_K_ADD', 'MOD_K_RET',
+    'MOD_U', 'ADD_MOD_U', 'MUL_MOD_U', 'JFALSE_GT_U', 'JFALSE_LT_U', 'JFALSE_EQ_U', 'OR_K',
 }
 ARITY_A2 = {'NEW_TABLE', 'RETURN_NONE', 'POP', 'JUMP', 'CLOSE_UPVAL'}
 
@@ -54,6 +57,9 @@ JUNK_SAFE_NAMES = {
     'EQ', 'NE', 'LT', 'LE', 'GT', 'GE',
     'NEW_TABLE',
 }
+
+def _is_ret_op(name):
+    return name in FULL_RETURNS or (name is not None and name.startswith('MACRO_RET_'))
 
 def _is_jump_a(name):
     return name in JUMP_A_OPS
@@ -84,7 +90,7 @@ def _split_blocks(instructions, rev_opmap):
             leaders.add(ins.b)
             if i + 1 < n:
                 leaders.add(i + 1)
-        elif name in ('RETURN', 'RETURN_NONE'):
+        elif _is_ret_op(name):
             if i + 1 < n:
                 leaders.add(i + 1)
     leaders = sorted(x for x in leaders if 0 <= x <= n)
@@ -99,7 +105,8 @@ def _falls_through(instructions, end, rev_opmap, n):
     if end >= n or end == 0:
         return False
     last = instructions[end - 1]
-    return rev_opmap[last.op] not in TERMINATOR_OPS
+    last_name = rev_opmap[last.op]
+    return not _is_ret_op(last_name) and last_name != 'JUMP'
 
 def flatten_bytecode(proto, rng, opmap):
     rev_opmap = build_rev_opmap(opmap)
@@ -230,9 +237,10 @@ def _flatten_proto(proto, rng, rev_opmap, opmap):
 FULL_COND_JUMPS = {
     'JUMP_FALSE', 'JUMP_TRUE', 'JUMP_FALSE_NK', 'JUMP_TRUE_NK',
     'JFALSE_EQ_K', 'JFALSE_NE_K', 'JFALSE_LT_K', 'JFALSE_LE_K', 'JFALSE_GT_K', 'JFALSE_GE_K',
+    'JFALSE_GT_U', 'JFALSE_LT_U', 'JFALSE_EQ_U',
 }
-FULL_LOOP_BRANCHES = {'FOR_PREP', 'FOR_LOOP', 'FOR_LOOP_1', 'TFOR_LOOP'}
-FULL_RETURNS = {'RETURN', 'RETURN_NONE'}
+FULL_LOOP_BRANCHES = {'FOR_PREP', 'FOR_LOOP', 'FOR_LOOP_1', 'TFOR_LOOP', 'TFOR_CALL_LOOP'}
+FULL_RETURNS = {'RETURN', 'RETURN_NONE', 'TAIL_CALL_1', 'MOD_K_RET'}
 FULL_TERMINATORS = {'JUMP'} | FULL_COND_JUMPS | FULL_LOOP_BRANCHES | FULL_RETURNS
 
 FULL_JUNK_BINOPS = ('ADD', 'SUB', 'MUL', 'BAND', 'BOR', 'BXOR')
@@ -260,14 +268,14 @@ def _split_blocks_full(instructions, rev_opmap, skip_loops=False):
                 leaders.add(ins.b)
             if i + 1 < n:
                 leaders.add(i + 1)
-        elif name in FULL_RETURNS:
+        elif _is_ret_op(name):
             if i + 1 < n:
                 leaders.add(i + 1)
     if skip_loops:
         loops = []
         for i, ins in enumerate(instructions):
             name = rev_opmap.get(ins.op)
-            if name in ('FOR_LOOP', 'FOR_LOOP_1', 'TFOR_LOOP') and ins.b is not None and 0 <= ins.b <= i:
+            if name in ('FOR_LOOP', 'FOR_LOOP_1', 'TFOR_LOOP', 'TFOR_CALL_LOOP') and ins.b is not None and 0 <= ins.b <= i:
                 loops.append((ins.b, i))
             elif name == 'JUMP' and ins.a is not None and 0 <= ins.a <= i:
                 loops.append((ins.a, i))
@@ -275,7 +283,7 @@ def _split_blocks_full(instructions, rev_opmap, skip_loops=False):
             clean = True
             for k in range(ls, le + 1):
                 kn = rev_opmap.get(instructions[k].op)
-                if kn in FULL_RETURNS:
+                if _is_ret_op(kn):
                     clean = False
                     break
                 if kn == 'JUMP':
@@ -477,7 +485,7 @@ def _flatten_proto_full(proto, rng, rev_opmap, opmap, target='luau', skip_loops=
         last = instructions[end - 1]
         last_name = rev_opmap.get(last.op)
         is_inner_loop_end = skip_loops and (
-            (last_name in ('FOR_LOOP', 'FOR_LOOP_1', 'TFOR_LOOP') and last.b is not None and start <= last.b < end) or
+            (last_name in ('FOR_LOOP', 'FOR_LOOP_1', 'TFOR_LOOP', 'TFOR_CALL_LOOP') and last.b is not None and start <= last.b < end) or
             (last_name == 'JUMP' and last.a is not None and start <= last.a < end)
         )
         body_end = end if is_inner_loop_end else (end - 1 if last_name in FULL_TERMINATORS else end)
@@ -514,7 +522,7 @@ def _flatten_proto_full(proto, rng, rev_opmap, opmap, target='luau', skip_loops=
             to_dispatch()
             continue
 
-        if last_name in FULL_RETURNS:
+        if _is_ret_op(last_name):
             out.append(last)
             continue
 

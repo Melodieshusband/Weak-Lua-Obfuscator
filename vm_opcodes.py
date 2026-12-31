@@ -51,6 +51,7 @@ CANONICAL_OPS = {
     'RETURN':       0x42,
     'RETURN_NONE':  0x43,
     'VARARG':       0x44,
+    'TAIL_CALL_1':  0x45,
     'CLOSURE':      0x50,
     'CLOSE_UPVAL':  0x51,
     'FOR_PREP':     0x60,
@@ -58,6 +59,7 @@ CANONICAL_OPS = {
     'FOR_LOOP_1':   0x64,
     'TFOR_CALL':    0x62,
     'TFOR_LOOP':    0x63,
+    'TFOR_CALL_LOOP': 0x65,
     'POP':          0x70,
     'DUP':          0x71,
     'MOVE':         0x72,
@@ -78,24 +80,44 @@ CANONICAL_OPS = {
     'JFALSE_LE_K':  0x8E,
     'JFALSE_GT_K':  0x8F,
     'JFALSE_GE_K':  0x90,
+    'MUL_ADD':      0x91,
+    'ADD_MOD_K':    0x92,
+    'MUL_MOD_K':    0x93,
+    'MUL_ADD_K':    0x94,
+    'ADD_K_MUL':    0x95,
+    'MUL_K_ADD':    0x96,
+    'MOD_K_RET':    0x97,
+    'CALL_1_R':     0x98,
+    'CALL_2_R':     0x99,
+    'CALL_3_R':     0x9A,
+    'MOD_U':        0x9B,
+    'ADD_MOD_U':    0x9C,
+    'MUL_MOD_U':    0x9D,
+    'JFALSE_GT_U':  0x9E,
+    'JFALSE_LT_U':  0x9F,
+    'JFALSE_EQ_U':  0xA0,
+    'OR_K':         0xA1,
 }
 
 OPCODE_BYTE_RANGE = 240
-ALIAS_VALUE_BUDGET = 170
+ALIAS_VALUE_BUDGET = 210
 MIN_ALIASES = 2
 MAX_ALIASES = 4
 
-def make_opmap():
+def make_opmap(fast_vm=False):
     names = list(CANONICAL_OPS.keys())
     used = set()
     opmap = {}
     remaining_names = len(names)
+    budget = 125 if fast_vm else ALIAS_VALUE_BUDGET
+    min_a = 1 if fast_vm else MIN_ALIASES
+    max_a = 2 if fast_vm else MAX_ALIASES
     for name in names:
         remaining_names -= 1
-        remaining_budget = ALIAS_VALUE_BUDGET - len(used)
-        max_for_this = max(1, min(MAX_ALIASES, remaining_budget - remaining_names))
-        if max_for_this >= MIN_ALIASES:
-            count = secrets.randbelow(max_for_this - MIN_ALIASES + 1) + MIN_ALIASES
+        remaining_budget = budget - len(used)
+        max_for_this = max(1, min(max_a, remaining_budget - remaining_names))
+        if max_for_this >= min_a:
+            count = secrets.randbelow(max_for_this - min_a + 1) + min_a
         else:
             count = 1
         values = []
