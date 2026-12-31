@@ -38,6 +38,8 @@ ARITY_AB2C = {
     'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'POW', 'CONCAT', 'IDIV', 'AND', 'OR',
     'BAND', 'BOR', 'BXOR', 'SHL', 'SHR',
     'EQ', 'NE', 'LT', 'LE', 'GT', 'GE',
+    'ADD_K', 'SUB_K', 'MUL_K', 'DIV_K', 'MOD_K',
+    'EQ_K', 'NE_K', 'LT_K', 'LE_K', 'GT_K', 'GE_K',
     'CALL', 'CALL_METHOD',
     'TFOR_CALL',
 }

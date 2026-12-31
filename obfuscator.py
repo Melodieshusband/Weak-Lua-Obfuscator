@@ -10,7 +10,7 @@ from codegen import (
     build_fivem_polyfill, build_glua_polyfill,
 )
 from vm import try_compile_vm, bytecode_to_lua, bytecode_to_lua_legacy
-from string_fold import fold_strings
+from string_fold import fold_strings, fold_strings_pooled
 from number_fold import fold_numbers
 
 from ast_cff import flatten_source as ast_flatten_source
@@ -247,11 +247,11 @@ class Obfuscator:
         )
         return expr
 
-    def obfuscate(self, force_vm=False, force_fold=False, anti_tamper_level="full", hide_vm_source=False, at_version="v3", at_target="luau", cff_mode="full", no_hmac=False, fast_vm=True):
+    def obfuscate(self, force_vm=False, force_fold=False, anti_tamper_level="full", hide_vm_source=False, at_version="v3", at_target="luau", cff_mode="full", no_hmac=False, fast_vm=True, lps_mode=False):
         source = self.source
         rng = self.rng
 
-        if force_fold:
+        if force_fold or lps_mode:
             use_vm = False
         else:
             bytecode_result = try_compile_vm(source, rng=rng, target=at_target, cff_mode=cff_mode)
@@ -580,6 +580,17 @@ class Obfuscator:
                     f"local {vmres_v}={{true,(function(...) {payload} end)()}} "
                     f"{res_var}={vmres_v} "
                 )
+        elif lps_mode:
+            flattened = ast_flatten_source(source, rng, gen_name, detect_var=detect_var, target=at_target)
+            if flattened is None:
+                flattened = source
+            numbered = fold_numbers(flattened, rng)
+            folded = fold_strings_pooled(numbered, self.encode, self.var_k, rng, gen_name())
+            lps_res_v = gen_name()
+            payload_stage = (
+                f"local {lps_res_v}={{true,(function(...) {folded} end)()}} "
+                f"{res_var}={lps_res_v} "
+            )
         else:
             flattened = ast_flatten_source(source, rng, gen_name, detect_var=detect_var, target=at_target)
             if flattened is None:

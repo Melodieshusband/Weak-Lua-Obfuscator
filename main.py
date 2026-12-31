@@ -7,6 +7,7 @@ def main():
     raw_args = sys.argv[1:]
     force_vm = '--vm' in raw_args
     force_fold = '--fold' in raw_args
+    lps_mode = '--lps' in raw_args
     hide_vm_source = '--hide-vm-source' in raw_args
     no_hmac = '--no-hmac' in raw_args
     fast_vm = '--no-fast-vm' not in raw_args
@@ -122,6 +123,7 @@ def main():
         print("Modes:")
         print("  --vm                     Use VM bytecode (default)")
         print("  --fold                   Use string-fold (without VM)")
+        print("  --lps                    Fast native preset (AST-CFF + pooled strings + number fold)")
         print("  --hide-vm-source         Encrypt the VM dispatch loop (requires loadstring/load)")
         print("  --no-hmac                Disable the HMAC-SHA256 payload integrity check")
         print("  --no-fast-vm             Use legacy max-security VM checks per instruction")
@@ -212,6 +214,7 @@ def main():
             cff_mode=cff_mode,
             no_hmac=no_hmac,
             fast_vm=fast_vm,
+            lps_mode=lps_mode,
         )
     except RuntimeError as e:
         print(f"[!] {e}")

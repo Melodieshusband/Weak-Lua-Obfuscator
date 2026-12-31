@@ -60,6 +60,17 @@ CANONICAL_OPS = {
     'POP':          0x70,
     'DUP':          0x71,
     'MOVE':         0x72,
+    'ADD_K':        0x80,
+    'SUB_K':        0x81,
+    'MUL_K':        0x82,
+    'DIV_K':        0x83,
+    'MOD_K':        0x84,
+    'EQ_K':         0x85,
+    'NE_K':         0x86,
+    'LT_K':         0x87,
+    'LE_K':         0x88,
+    'GT_K':         0x89,
+    'GE_K':         0x8A,
 }
 
 OPCODE_BYTE_RANGE = 240

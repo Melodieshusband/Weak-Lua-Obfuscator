@@ -110,4 +110,26 @@ def fold_strings(source, encode_fn, var_k, rng):
         prev = end
     result.append(source[prev:])
     return ''.join(result)
+
+def fold_strings_pooled(source, encode_fn, var_k, rng, pool_var):
+    strings = extract_strings(source)
+    if not strings:
+        return source
+    unique_vals = list(dict.fromkeys(v for _, _, v in strings))
+    indices = list(range(1, len(unique_vals) + 1))
+    rng.shuffle(indices)
+    val_to_idx = {v: idx for v, idx in zip(unique_vals, indices)}
+    pool_entries = [None] * len(unique_vals)
+    for v, idx in val_to_idx.items():
+        enc, cid, s0, s2, s3 = encode_fn(v)
+        pool_entries[idx - 1] = f'{var_k}("{enc}",1,{s0},{cid},{cid},{s2},{s3})'
+    pool_decl = f"local {pool_var}={{{','.join(pool_entries)}}} "
+    result = [pool_decl]
+    prev = 0
+    for start, end, value in strings:
+        result.append(source[prev:start])
+        result.append(f"({pool_var}[{val_to_idx[value]}])")
+        prev = end
+    result.append(source[prev:])
+    return ''.join(result)
     
