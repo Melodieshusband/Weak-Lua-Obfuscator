@@ -10,7 +10,7 @@ def main():
     native_mode = '--native' in raw_args
     hide_vm_source = '--hide-vm-source' in raw_args
     no_hmac = '--no-hmac' in raw_args
-    fast_vm = '--no-fast-vm' not in raw_args
+    fast_vm = ('--fast-vm' in raw_args) and ('--no-fast-vm' not in raw_args)
 
     cff_full = '--cff' in raw_args or '--cff-full' in raw_args or '--cff-v2' in raw_args
     cff_legacy = '--cff-legacy' in raw_args or '--cff-v1' in raw_args
@@ -126,7 +126,8 @@ def main():
         print("  --native                 Fast native preset (AST-CFF + pooled strings + number fold)")
         print("  --hide-vm-source         Encrypt the VM dispatch loop (requires loadstring/load)")
         print("  --no-hmac                Disable the HMAC-SHA256 payload integrity check")
-        print("  --no-fast-vm             Use legacy max-security VM checks per instruction")
+        print("  --fast-vm                Enable VM speed optimizations (frame pool, inline regs, relaxed checks)")
+        print("  --no-fast-vm             Force legacy max-security VM checks per instruction (default)")
         print("")
         print("Control-flow flattening flags (VM mode only):")
         print("  --cff-full               Full state-machine CFF with dispatch table (default)")

@@ -2315,7 +2315,7 @@ def _get_vm_dialect_prims(target, gen_name_fn):
         "idiv": idiv_e,
     }
 
-def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, detect_var=None, key_expr=None, target="luau", fast_vm=True):
+def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, detect_var=None, key_expr=None, target="luau", fast_vm=False):
     N = gen_name_fn
     prims = _get_vm_dialect_prims(target, N)
     prologue = prims["prologue"]
@@ -2402,6 +2402,8 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
     f_iop = N(); f_ia = N(); f_ib = N(); f_ic = N(); f_ichk = N()
     p_a_tmp = N(); p_b_tmp = N(); p_c_tmp = N()
     p_vmcp = N(); p_vmub = N(); p_mcp = N(); p_fnt = N()
+    p_fpool = N(); p_fplen = N()
+    rel_vr = f"local {p_fplen}=#{p_fpool} if {p_fplen}<64 then table.clear({p_vr}) {p_fpool}[{p_fplen}+1]={p_vr} end " if use_fast else ""
 
     def G(r):
         if use_fast:
@@ -2798,17 +2800,17 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         elif op_name == "RETURN":
             body = (
                 f"local {p_rbb}={p_a2} local {p_nret}={p_b2} "
-                f"if {p_nret}==1 then return {G(p_rbb)} "
-                f"elseif {p_nret}==0 then return "
+                f"if {p_nret}==1 then local {p_res}={G(p_rbb)} {rel_vr}return {p_res} "
+                f"elseif {p_nret}==0 then {rel_vr}return "
                 f"elseif {p_nret}==255 then "
                 f"local {p_res}={{}} local {p_jj}=0 "
                 f"while {p_rbb}+{p_jj}<{p_vtop} do {p_res}[{p_jj}+1]={G(f'{p_rbb}+{p_jj}')} {p_jj}={p_jj}+1 end "
-                f"return {unpack_v}({p_res}) "
+                f"{rel_vr}return {unpack_v}({p_res}) "
                 f"else local {p_res}={{}} for {p_jj}=0,{p_nret}-1 do {p_res}[{p_jj}+1]={G(f'{p_rbb}+{p_jj}')} end "
-                f"return {unpack_v}({p_res}) end "
+                f"{rel_vr}return {unpack_v}({p_res}) end "
             )
         elif op_name == "RETURN_NONE":
-            body = f"return "
+            body = f"{rel_vr}return "
         elif op_name == "VARARG":
             body = (
                 f"local {p_nret}={p_b2} "
@@ -3156,13 +3158,13 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         f"end "
         f"return {{{f_va}={p_isvararg},{f_pr}={p_params},{f_up}={p_updescs},{f_pt}={p_protos},{f_ct}={p_consts},{f_iop}={p_iop},{f_ia}={p_ia},{f_ib}={p_ib},{f_ic}={p_ic},{f_ichk}={p_ichk},{f_trap}={p_trapidx}}},{p_i} end "
         f"local {env_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
-        + (f"local {p_vmcp}=setmetatable({{}},{{__mode='k'}}) local {p_vmub}=setmetatable({{}},{{__mode='k'}}) " if use_fast else "") +
+        + (f"local {p_vmcp}=setmetatable({{}},{{__mode='k'}}) local {p_vmub}=setmetatable({{}},{{__mode='k'}}) local {p_fpool}={{}} " if use_fast else "") +
         f"local {p_ti}=os and type(os.clock)=='function' and os.clock or (type(tick)=='function' and tick) or nil "
         f"local function {idchk_v}({p_idfn}) "
         f"return false end "
 
         f"local function {exec_v}({p_proto},{ubox_v},...) "
-        f"local {p_vr}={{}} "
+        + (f"local {p_fplen}=#{p_fpool} local {p_vr} if {p_fplen}>0 then {p_vr}={p_fpool}[{p_fplen}] {p_fpool}[{p_fplen}]=nil else {p_vr}={{}} end " if use_fast else f"local {p_vr}={{}} ")
         + (f"local {p_rb} " if use_fast else f"local {p_rb}={{}} ")
         + f"local {p_vtop}=0 "
         f"local {p_va} "
@@ -3268,6 +3270,7 @@ def bytecode_to_lua(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, dete
         f"{p_pc}={p_pc}+1 "
         f"{dispatch_tree}"
         f"end "
+        f"{rel_vr}"
         f"end "
 
         f"local {fn_v} "
@@ -3643,17 +3646,17 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         elif op_name == "RETURN":
             body = (
                 f"local {p_rbb}={p_a2} local {p_nret}={p_b2} "
-                f"if {p_nret}==1 then return {G(p_rbb)} "
-                f"elseif {p_nret}==0 then return "
+                f"if {p_nret}==1 then local {p_res}={G(p_rbb)} {rel_vr}return {p_res} "
+                f"elseif {p_nret}==0 then {rel_vr}return "
                 f"elseif {p_nret}==255 then "
                 f"local {p_res}={{}} local {p_jj}=0 "
                 f"while {p_rbb}+{p_jj}<{p_vtop} do {p_res}[{p_jj}+1]={G(f'{p_rbb}+{p_jj}')} {p_jj}={p_jj}+1 end "
-                f"return {unpack_v}({p_res}) "
+                f"{rel_vr}return {unpack_v}({p_res}) "
                 f"else local {p_res}={{}} for {p_jj}=0,{p_nret}-1 do {p_res}[{p_jj}+1]={G(f'{p_rbb}+{p_jj}')} end "
-                f"return {unpack_v}({p_res}) end "
+                f"{rel_vr}return {unpack_v}({p_res}) end "
             )
         elif op_name == "RETURN_NONE":
-            body = f"return "
+            body = f"{rel_vr}return "
         elif op_name == "VARARG":
             body = (
                 f"local {p_nret}={p_b2} "
@@ -3949,7 +3952,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"end "
         f"return {{is_vararg={p_isvararg},params={p_params},updescs={p_updescs},protos={p_protos},consts={p_consts},ins={p_ins}}},{p_i} end "
         f"local {env_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
-        + (f"local {p_vmcp}=setmetatable({{}},{{__mode='k'}}) local {p_vmub}=setmetatable({{}},{{__mode='k'}}) " if use_fast else "") +
+        + (f"local {p_vmcp}=setmetatable({{}},{{__mode='k'}}) local {p_vmub}=setmetatable({{}},{{__mode='k'}}) local {p_fpool}={{}} " if use_fast else "") +
         f"local function {idchk_v}({p_idfn}) "
         f"return false end "
 
@@ -4141,7 +4144,7 @@ def bytecode_to_lua_mltn_only(bytecode, rng, gen_name_fn, opmap=None, data_expr=
         f"return {fn_v}(...) "
     )
     return lua
-def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, detect_var=None, key_expr=None, target="luau", fast_vm=True):
+def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=None, detect_var=None, key_expr=None, target="luau", fast_vm=False):
     N = gen_name_fn
     prims = _get_vm_dialect_prims(target, N)
     prologue = prims["prologue"]
@@ -4194,6 +4197,8 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
     p_iop = N(); p_ia = N(); p_ib = N(); p_ic = N(); p_nins2 = N()
     p_a_tmp = N(); p_b_tmp = N(); p_c_tmp = N()
     p_vmcp = N(); p_vmub = N(); p_mcp = N(); p_fnt = N(); p_np = N()
+    p_fpool = N(); p_fplen = N()
+    rel_vr = f"local {p_fplen}=#{p_fpool} if {p_fplen}<64 then table.clear({p_vr}) {p_fpool}[{p_fplen}+1]={p_vr} end " if use_fast else ""
     p_exec_canary = N()
 
     def G(r):
@@ -4525,17 +4530,17 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         elif op_name == "RETURN":
             body = (
                 f"local {p_rbb}={p_a2} local {p_nret}={p_b2} "
-                f"if {p_nret}==1 then return {G(p_rbb)} "
-                f"elseif {p_nret}==0 then return "
+                f"if {p_nret}==1 then local {p_res}={G(p_rbb)} {rel_vr}return {p_res} "
+                f"elseif {p_nret}==0 then {rel_vr}return "
                 f"elseif {p_nret}==255 then "
                 f"local {p_res}={{}} local {p_jj}=0 "
                 f"while {p_rbb}+{p_jj}<{p_vtop} do {p_res}[{p_jj}+1]={G(f'{p_rbb}+{p_jj}')} {p_jj}={p_jj}+1 end "
-                f"return {unpack_v}({p_res}) "
+                f"{rel_vr}return {unpack_v}({p_res}) "
                 f"else local {p_res}={{}} for {p_jj}=0,{p_nret}-1 do {p_res}[{p_jj}+1]={G(f'{p_rbb}+{p_jj}')} end "
-                f"return {unpack_v}({p_res}) end "
+                f"{rel_vr}return {unpack_v}({p_res}) end "
             )
         elif op_name == "RETURN_NONE":
-            body = f"return "
+            body = f"{rel_vr}return "
         elif op_name == "VARARG":
             body = (
                 f"local {p_nret}={p_b2} "
@@ -4753,12 +4758,12 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"end "
         f"return {{is_vararg={p_isvararg},params={p_params},updescs={p_updescs},protos={p_protos},consts={p_consts},iop={p_iop},ia={p_ia},ib={p_ib},ic={p_ic}}},{p_i} end "
         f"local {env_v}=(getfenv and getfenv(0)) or _ENV or _G or {{}} "
-        + (f"local {p_vmcp}=setmetatable({{}},{{__mode='k'}}) local {p_vmub}=setmetatable({{}},{{__mode='k'}}) " if use_fast else "") +
+        + (f"local {p_vmcp}=setmetatable({{}},{{__mode='k'}}) local {p_vmub}=setmetatable({{}},{{__mode='k'}}) local {p_fpool}={{}} " if use_fast else "") +
         f"local function {idchk_v}({p_idfn}) "
         f"return false end "
 
         f"local function {exec_v}({p_proto},{ubox_v},...) "
-        f"local {p_vr}={{}} "
+        + (f"local {p_fplen}=#{p_fpool} local {p_vr} if {p_fplen}>0 then {p_vr}={p_fpool}[{p_fplen}] {p_fpool}[{p_fplen}]=nil else {p_vr}={{}} end " if use_fast else f"local {p_vr}={{}} ")
         + (f"local {p_rb} " if use_fast else f"local {p_rb}={{}} ")
         + f"local {p_vtop}=0 "
         f"local {p_va} "
@@ -4812,6 +4817,7 @@ def bytecode_to_lua_legacy(bytecode, rng, gen_name_fn, opmap=None, data_expr=Non
         f"{p_pc}={p_pc}+1 "
         f"{dispatch_tree}"
         f"end "
+        f"{rel_vr}"
         f"end "
 
         f"local {fn_v} "
