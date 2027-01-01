@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.luau
+*.lua
+!tests/*.lua
+!tests/*.luau
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
