@@ -2143,7 +2143,7 @@ def build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=None, target="
         )
 
     if target == "luau":
-        luau_f_chk = "debug.info(1,'f')==debug.info(3,'f')" if in_vm else f"debug.info(1,'f')=={fn_v} and debug.info(2,'f')=={cf_v}"
+        luau_f_chk = "(debug.info(1,'f')==debug.info(2,'f') or debug.info(1,'f')==debug.info(3,'f'))" if in_vm else f"debug.info(1,'f')=={fn_v} and debug.info(2,'f')=={cf_v}"
         parts.append(
             f"if debug and debug.info then "
             f"do local {cf_v}=function() return 1 end local {s_v},{l_v},{a_v},{v_v}=debug.info({cf_v},'slan') if {s_v}=='[C]' or {l_v}<1 or (not {str(in_vm).lower()} and ({a_v}~=0 or {v_v}~=false)) then {detect_var}=true {kill_v}() end "
@@ -2320,7 +2320,7 @@ def build_anti_tamper_v2(seeds, rng, var_k, encode_fn, detect_var=None, target="
 
         rbx_extra_c = ""
         if level == "full":
-            rbx_f_chk = "debug.info(1,'f')==debug.info(3,'f')" if in_vm else f"debug.info(1,'f')=={l_v} and debug.info(2,'f')=={s_v}"
+            rbx_f_chk = "(debug.info(1,'f')==debug.info(2,'f') or debug.info(1,'f')==debug.info(3,'f'))" if in_vm else f"debug.info(1,'f')=={l_v} and debug.info(2,'f')=={s_v}"
             rbx_extra_c = (
                 f"do local {s_v},{l_v} {l_v}=function() return {rbx_f_chk} end "
                 f"{s_v}=function() return {l_v}() end if not {s_v}() then {detect_var}=true {kill_v}() end end "
@@ -2753,7 +2753,7 @@ def build_anti_tamper_v3(seeds, rng, var_k, encode_fn, detect_var=None, target="
         )
 
     v3_l3_chk = (
-        f"debug.info(1,{f_opt_s})==debug.info(3,{f_opt_s}) and debug.info(3,{f_opt_s})==debug.info(5,{f_opt_s})"
+        f"((debug.info(1,{f_opt_s})==debug.info(2,{f_opt_s}) and debug.info(2,{f_opt_s})==debug.info(3,{f_opt_s})) or (debug.info(1,{f_opt_s})==debug.info(3,{f_opt_s}) and debug.info(3,{f_opt_s})==debug.info(5,{f_opt_s})))"
         if in_vm else
         f"debug.info(1,{f_opt_s})==l3 and debug.info(2,{f_opt_s})==l2 and debug.info(3,{f_opt_s})==l1 and debug.info(l1,'a')==1 and debug.info(l2,'a')==1 and debug.info(l3,'a')==1"
     )
